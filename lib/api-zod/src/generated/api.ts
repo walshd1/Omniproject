@@ -318,11 +318,12 @@ export const CreateIssueParams = zod.object({
   "projectId": zod.coerce.string()
 })
 
+export const createIssueBodyTitleMin = 1;
 
 
 
 export const CreateIssueBody = zod.object({
-  "title": zod.string().min(1),
+  "title": zod.string().min(createIssueBodyTitleMin),
   "description": zod.string().optional(),
   "status": zod.string().optional().describe('Backend-agnostic status string. Conventional buckets are backlog, todo, in_progress, in_review, done, cancelled; other backends may use their own values (the broker workflow normalises them).'),
   "priority": zod.enum(['none', 'urgent', 'high', 'medium', 'low']).optional(),
@@ -422,11 +423,12 @@ export const UpdateIssueParams = zod.object({
   "issueId": zod.coerce.string()
 })
 
+export const updateIssueBodyTitleMin = 1;
 
 
 
 export const UpdateIssueBody = zod.object({
-  "title": zod.string().min(1).optional(),
+  "title": zod.string().min(updateIssueBodyTitleMin).optional(),
   "description": zod.string().nullish(),
   "status": zod.string().optional().describe('Backend-agnostic status string. Conventional buckets are backlog, todo, in_progress, in_review, done, cancelled; other backends may use their own values (the broker workflow normalises them).'),
   "priority": zod.enum(['none', 'urgent', 'high', 'medium', 'low']).optional(),
@@ -596,12 +598,13 @@ export const CreateTaskItemParams = zod.object({
   "issueId": zod.coerce.string()
 })
 
+export const createTaskItemBodyContentMin = 1;
 
 
 
 export const CreateTaskItemBody = zod.object({
   "kind": zod.enum(['issue', 'note']),
-  "content": zod.string().min(1)
+  "content": zod.string().min(createTaskItemBodyContentMin)
 }).describe('Raise an issue or add a note against a task.')
 
 export const CreateTaskItemResponse = zod.object({
@@ -786,12 +789,13 @@ export const CreateRaidEntryParams = zod.object({
   "projectId": zod.coerce.string()
 })
 
+export const createRaidEntryBodyTitleMin = 1;
 
 
 
 export const CreateRaidEntryBody = zod.object({
   "type": zod.enum(['risk', 'assumption', 'issue', 'dependency']),
-  "title": zod.string().min(1),
+  "title": zod.string().min(createRaidEntryBodyTitleMin),
   "description": zod.string().nullish(),
   "severity": zod.enum(['low', 'medium', 'high', 'critical']),
   "likelihood": zod.union([zod.literal('low'),zod.literal('medium'),zod.literal('high'),zod.literal(null)]).nullish(),
