@@ -8,42 +8,39 @@ import { isProductionEnv } from "./node-env";
 
 const isProduction = isProductionEnv(process.env);
 
+/**
+ * Field names that only ever hold a credential. A log object carrying one of these is redacted wherever
+ * the field sits, down to {@link REDACT_DEPTH} levels of nesting.
+ *  - token / accessToken / idToken / refreshToken: OIDC tokens (user-context blocks, the session object —
+ *    refresh tokens outlive access tokens, so never surface one).
+ *  - verifier / codeVerifier: the PKCE secret an OAuth2/OIDC login is built on. (`state`/`nonce` are
+ *    semi-public and deliberately left loggable for debuggability.)
+ *  - password / currentPassword / newPassword: must never reach a log line.
+ */
+export const SECRET_LOG_KEYS = [
+  "token", "accessToken", "idToken", "refreshToken",
+  "verifier", "codeVerifier",
+  "password", "currentPassword", "newPassword",
+] as const;
+
+/** How deep a secret field is redacted: 0 = top level … 3 = `a.b.c.<key>`. A pino wildcard spans exactly
+ *  ONE level, so `*.password` alone misses `req.body.password` (audit F3) — each depth needs its own path.
+ *  Three levels covers a request body (`req.body.x`), a nested payload (`payload.userContext.token`) and
+ *  one level of slack; an array index counts as a level. */
+export const REDACT_DEPTH = 3;
+
+/** Every redaction path the logger applies. Exported so a test can pin the coverage. */
+export const LOG_REDACT_PATHS: string[] = [
+  "req.headers.authorization",
+  "req.headers.cookie",
+  "res.headers['set-cookie']",
+  ...SECRET_LOG_KEYS.flatMap((key) =>
+    Array.from({ length: REDACT_DEPTH + 1 }, (_, depth) => [...Array<string>(depth).fill("*"), key].join("."))),
+];
+
 export const logger = pino({
   level: process.env.LOG_LEVEL ?? "info",
-  redact: [
-    "req.headers.authorization",
-    "req.headers.cookie",
-    "res.headers['set-cookie']",
-    // Never emit OIDC tokens carried in user-context blocks.
-    "token",
-    "*.token",
-    "userContext.token",
-    "payload.userContext.token",
-    "*.userContext.token",
-    // The IdP bearer/id tokens are stored on the session under these names (routes/auth.ts), so a
-    // serialized session object would leak a live credential without these paths.
-    "accessToken",
-    "*.accessToken",
-    "idToken",
-    "*.idToken",
-    // Refresh tokens are longer-lived than access tokens — never surface one.
-    "refreshToken",
-    "*.refreshToken",
-    // PKCE secrets: the code_verifier is the single-flow secret an OAuth2/OIDC login is built on.
-    // Nothing logs these as objects today, but redacting pre-empts any future `logger.x({ verifier })`
-    // from ever writing one in clear text. (These field names are only ever PKCE secrets, so there is
-    // no legitimate-field over-redaction risk — unlike `state`/`nonce`, which are semi-public and left
-    // loggable for debuggability.)
-    "verifier",
-    "*.verifier",
-    "codeVerifier",
-    "*.codeVerifier",
-    // A password should never reach a log line. NOTE pino wildcards span exactly ONE level, so
-    // `password` + `*.password` cover top-level and one-deep only — a deeper shape (e.g.
-    // req.body.password) needs its own exact path added here.
-    "password",
-    "*.password",
-  ],
+  redact: LOG_REDACT_PATHS,
   ...(isProduction
     ? {}
     : {

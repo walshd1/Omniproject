@@ -141,3 +141,34 @@ test("residencyStatus in policy mode reports mode + per-region backends/egress +
   assert.equal(us?.allowed, false);
   assert.deepEqual(eu?.egress, ["*.eu.example.com"]);
 });
+
+// ── Audit F2: the region match is on the parsed origin + whole path segments, not a raw string prefix ──
+test("F2: a look-alike host does not inherit a declared region", () => {
+  const e = env({ DATA_RESIDENCY_ALLOWED: "eu" });
+  for (const spoof of [
+    "https://eu.n8n.example.attacker.net/webhook/omni", // the declared host as a sub-label of another domain
+    "https://eu.n8n.example@evil.example/webhook/omni",  // the declared host as URL userinfo
+    "https://eu.n8n.exampleX/webhook/omni",             // a longer host sharing the string prefix
+    "http://eu.n8n.example/webhook/omni",                // a different scheme is a different origin
+    "https://eu.n8n.example:8443/webhook/omni",          // …and so is a different port
+  ]) {
+    assert.equal(regionForUrl(spoof, e), null, `${spoof} must read as undeclared`);
+    assert.equal(checkResidency([spoof], e).allowed, false, `${spoof} must be blocked when enforcement is on`);
+  }
+  assert.equal(regionForUrl(EU, e), "eu"); // the real endpoint is unaffected
+});
+
+test("F2: a path prefix matches whole segments only", () => {
+  const e = env({ DATA_RESIDENCY_MAP: "https://eu.n8n.example=eu,https://eu.n8n.example/webhook/special=uk" });
+  assert.equal(regionForUrl("https://eu.n8n.example/webhook/special", e), "uk");
+  assert.equal(regionForUrl("https://eu.n8n.example/webhook/special/x?y=1", e), "uk");
+  assert.equal(regionForUrl("https://eu.n8n.example/webhook/special-other", e), "eu", "not under /webhook/special");
+  // A trailing slash on the declared prefix, default ports and host case don't change the match.
+  const slash = env({ DATA_RESIDENCY_MAP: "https://eu.n8n.example/=eu" });
+  assert.equal(regionForUrl("https://EU.n8n.example:443/webhook/omni", slash), "eu");
+});
+
+test("F2: a prefix or URL that isn't a URL matches nothing (fails closed to undeclared)", () => {
+  assert.equal(regionForUrl(EU, env({ DATA_RESIDENCY_MAP: "eu.n8n.example=eu" })), null);
+  assert.equal(regionForUrl("not a url", env()), null);
+});

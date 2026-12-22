@@ -48,7 +48,8 @@ import { isProductionLike } from "../lib/dev-mode-guard";
 import { ensureCsrfCookie, setCsrfCookie, newCsrfToken } from "../lib/csrf";
 import { checkLogin } from "../lib/impossible-travel";
 import { recordAudit, recordRequestAudit } from "../lib/audit";
-import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial } from "../lib/step-up";
+import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial, idpReauthEvidence, stepUpEarned, sessionAuthAt } from "../lib/step-up";
+import { envFlag } from "../lib/env";
 
 const router = Router();
 
@@ -272,11 +273,13 @@ function setSession(res: Response, session: Session): void {
  * security-relevant (a missed rotation leaves a login fixation window), so five hand-copied tails
  * were a bug surface.
  */
-function establishSession(res: Response, session: Session): void {
+function establishSession(res: Response, session: Session, idpAuthAt?: number | null): void {
   // `authAt` marks a REAL authentication (every caller is a login path). It is what lets a just-signed-in
   // user enrol a second factor without a redundant re-auth prompt (lib/step-up reauthFresh) — and, being
-  // stamped only here, it can never be refreshed by a mere re-seal of a held cookie.
-  setSession(res, { ...session, authAt: Date.now() });
+  // stamped only here, it can never be refreshed by a mere re-seal of a held cookie. When the IdP states
+  // when the user actually authenticated (`idpAuthAt`: OIDC auth_time / SAML AuthnInstant), THAT time is
+  // recorded, so a sign-in answered from an old SSO session isn't mistaken for a fresh proof of identity.
+  setSession(res, { ...session, authAt: sessionAuthAt(Date.now(), idpAuthAt) });
   setCsrfCookie(res, newCsrfToken()); // fresh CSRF token per login (rotation)
 }
 
@@ -496,7 +499,7 @@ router.get("/auth/callback", async (req, res) => {
     // session), do NOT stamp stepUpAt — otherwise "step-up" would be a re-auth in name only.
     let stepUpFreshGranted = false;
     if (stepup) {
-      stepUpFreshGranted = result.authTime != null && Date.now() - result.authTime * 1000 < stepUpWindowMs();
+      stepUpFreshGranted = stepUpEarned(idpReauthEvidence(result.authTime != null ? result.authTime * 1000 : null, Date.now()), { requireProof: true });
       if (!stepUpFreshGranted) {
         req.log.warn({ sub: claims.sub, authTime: result.authTime }, "step-up completed without a fresh auth_time — not granting step-up freshness (IdP may have reused an existing session)");
       }
@@ -517,7 +520,7 @@ router.get("/auth/callback", async (req, res) => {
       // when auth_time confirmed a genuine re-authentication (see above).
       ...(stepUpFreshGranted ? { stepUpAt: Date.now() } : {}),
       ...travel,
-    });
+    }, result.authTime != null ? result.authTime * 1000 : null);
 
     res.redirect(safeLocalPath(returnTo));
   } catch (err) {
@@ -554,10 +557,17 @@ router.post("/auth/saml/callback", async (req, res) => {
   try {
     const claims = await validateSamlResponse(body.SAMLResponse);
     if (!claims) { res.status(503).send("SAML SSO is unavailable (provider library not installed)."); return; }
-    // Step-up: grant freshness ONLY when this ForceAuthn re-auth is the same principal that began the
-    // step-up flow (bound via the signed step-up cookie). A login for a different sub never stamps it.
+    // Step-up: grant freshness ONLY when (1) this is the same principal that began the step-up flow
+    // (bound via the signed step-up cookie — a login for a different sub never stamps it) AND (2) the
+    // signed assertion's AuthnInstant proves the IdP really re-authenticated them just now. Without (2)
+    // an IdP that ignores ForceAuthn and answers from its live SSO session would hand out "step-up" for
+    // nothing more than holding the browser (audit SAML-1; mirrors the OIDC auth_time check above).
     const stepUp = readStepUpFlow(req);
-    const grantStepUp = !!stepUp && stepUp.sub === claims.sub;
+    const samePrincipal = !!stepUp && stepUp.sub === claims.sub;
+    const grantStepUp = samePrincipal && stepUpEarned(idpReauthEvidence(claims.authnInstant, Date.now()), { requireProof: true });
+    if (samePrincipal && !grantStepUp) {
+      req.log.warn({ sub: claims.sub, authnInstant: claims.authnInstant ?? null }, "SAML step-up completed without a fresh AuthnInstant — not granting step-up freshness (the IdP may have reused an existing session or ignored ForceAuthn)");
+    }
     if (stepUp) res.clearCookie(STEPUP_COOKIE, cookieBase());
     const travel = await travelCheck(claims.sub, claims.email, req.ip);
     establishSession(res, {
@@ -570,8 +580,8 @@ router.post("/auth/saml/callback", async (req, res) => {
       accessToken: "saml",
       ...(grantStepUp ? { stepUpAt: Date.now() } : {}),
       ...travel,
-    });
-    res.redirect(safeLocalPath(grantStepUp ? stepUp.returnTo : (typeof body.RelayState === "string" ? body.RelayState : "/")));
+    }, claims.authnInstant);
+    res.redirect(safeLocalPath(stepUp && samePrincipal ? stepUp.returnTo : (typeof body.RelayState === "string" ? body.RelayState : "/")));
   } catch (err) {
     req.log.warn({ err }, "SAML assertion validation failed");
     res.status(401).send("SAML authentication failed (invalid assertion).");
@@ -633,8 +643,20 @@ router.get("/auth/oauth2/callback", async (req, res) => {
     const info = await fetchUserInfo(oauth2Config, tokens.accessToken);
     const user = mapUserInfo(oauth2Config, info);
     // Step-up: grant freshness only when this prompt=login re-auth is the same principal that began
-    // the step-up flow (bound to `sub` inside the signed flow cookie).
-    const grantStepUp = stepup === true && stepUpSub === user.sub;
+    // the step-up flow (bound to `sub` inside the signed flow cookie) — and the provider doesn't
+    // contradict it. Plain OAuth 2.0 has no standard proof of re-authentication (`prompt=login` is
+    // best-effort; many providers ignore it), so:
+    //   - a userinfo `auth_time` is honoured when present: fresh ⇒ grant, stale ⇒ refuse;
+    //   - with none, the round-trip is accepted by default (the pre-existing behaviour), or refused
+    //     under OAUTH2_STEP_UP_STRICT — users then step up with a passkey or authenticator app, which
+    //     DO prove presence. (audit SAML-1, OAuth2 half.)
+    const idpAuthAt = typeof info["auth_time"] === "number" ? info["auth_time"] * 1000 : null;
+    const evidence = idpReauthEvidence(idpAuthAt, Date.now());
+    const samePrincipal = stepup === true && stepUpSub === user.sub;
+    const grantStepUp = samePrincipal && stepUpEarned(evidence, { requireProof: envFlag("OAUTH2_STEP_UP_STRICT") });
+    if (samePrincipal && !grantStepUp) {
+      req.log.warn({ sub: user.sub, evidence }, "OAuth2 step-up completed without proof of re-authentication — not granting step-up freshness");
+    }
     const travel = await travelCheck(user.sub, user.email, req.ip);
     establishSession(res, {
       sub: user.sub,
@@ -645,7 +667,7 @@ router.get("/auth/oauth2/callback", async (req, res) => {
       accessToken: "oauth2",
       ...(grantStepUp ? { stepUpAt: Date.now() } : {}),
       ...travel,
-    });
+    }, idpAuthAt);
     res.redirect(safeLocalPath(returnTo));
   } catch (err) {
     req.log.error({ err }, "OAuth2 login failed");
@@ -835,7 +857,17 @@ router.post("/auth/passkey/step-up", async (req, res) => {
 });
 
 // ── POST /api/auth/logout ─────────────────────────────────────────────────────
-router.post("/auth/logout", (_req, res) => {
+// Logout REVOKES the session server-side as well as clearing this browser's cookies (audit M2): the
+// session is a self-contained sealed cookie, so without the revoke a copy captured earlier would stay
+// valid until its idle / absolute expiry. Revocation uses the same directory as "sign this device out"
+// (per-replica RAM, published fleet-wide when REDIS_URL declares a fleet). A request with no valid
+// session still clears cookies and succeeds — logout must never fail.
+router.post("/auth/logout", (req, res) => {
+  const s = readSession(req);
+  if (s?.sub && s.salt) {
+    revokeSession(s.sub, sessionPublicId(s.salt));
+    recordRequestAudit(req, { category: "request", action: "auth.logout", write: true, result: "success" });
+  }
   res.clearCookie(SESSION_COOKIE, cookieBase());
   res.clearCookie("omni_csrf", { ...cookieBase(), httpOnly: false, signed: false });
   res.json({ ok: true });
