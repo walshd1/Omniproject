@@ -64,7 +64,8 @@ export const ROUTE_AUTH_EXCEPTIONS: readonly RouteAuthException[] = [
 
   // Approvals — each handler resolves the actor (getSession/actorFor) and 401s when unauthenticated; the
   // passkey/challenge flows additionally bind to that actor.
-  { file: "approvals.ts", method: "post", path: "/approvals/passkey", posture: "in-handler", reason: "getSession → 401 when unauthenticated; binds the passkey to the session subject" },
+  { file: "approvals.ts", method: "post", path: "/approvals/passkey/options", posture: "in-handler", reason: "getSession → 401; fresh re-auth required; issues the registration challenge for the session subject" },
+  { file: "approvals.ts", method: "post", path: "/approvals/passkey", posture: "in-handler", reason: "getSession → 401; fresh re-auth required; verifies the WebAuthn registration and binds the attested key to the session subject" },
   { file: "approvals.ts", method: "post", path: "/approvals/:id/challenge", posture: "in-handler", reason: "actorFor → 401 when unauthenticated" },
   { file: "approvals.ts", method: "post", path: "/approvals/workflow-acceptances/:workflowId/challenge", posture: "in-handler", reason: "actorFor → 401 when unauthenticated" },
   { file: "approvals.ts", method: "post", path: "/approvals/workflow-acceptances/:workflowId", posture: "in-handler", reason: "getSession → 401 when unauthenticated" },
@@ -78,6 +79,7 @@ export const ROUTE_AUTH_EXCEPTIONS: readonly RouteAuthException[] = [
   { file: "auth.ts", method: "post", path: "/auth/magic/request", posture: "public", reason: "magic-link request — pre-session; rate-limited, no session to require" },
   { file: "auth.ts", method: "post", path: "/auth/local", posture: "public", reason: "username/password login — pre-session; the credentials are the auth" },
   { file: "auth.ts", method: "post", path: "/auth/local/bootstrap", posture: "public", reason: "first-run admin bootstrap — gated by the no-users-yet precondition, pre-session" },
+  { file: "auth.ts", method: "post", path: "/auth/local/reauth", posture: "in-handler", reason: "readSession → 401; re-checks the local password for an EXISTING session (enrolment gate only)" },
   { file: "auth.ts", method: "post", path: "/auth/passkey/step-up/challenge", posture: "in-handler", reason: "readSession → 401; steps up an EXISTING session" },
   { file: "auth.ts", method: "post", path: "/auth/passkey/step-up", posture: "in-handler", reason: "readSession → 401; steps up an EXISTING session" },
   { file: "auth.ts", method: "post", path: "/auth/totp/enrol", posture: "in-handler", reason: "readSession → 401; starts app-native 2FA enrolment for the session subject" },

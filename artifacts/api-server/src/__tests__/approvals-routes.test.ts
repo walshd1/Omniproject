@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { startHarness, adminCookie, cookie, type Harness } from "./_harness";
+import { SoftAuthenticator, enrolPasskey } from "./_webauthn";
 
 /**
  * In-process HTTP coverage for the approval-chain router (routes/approvals.ts): passkey enrolment, the
@@ -11,18 +11,9 @@ import { startHarness, adminCookie, cookie, type Harness } from "./_harness";
 process.env["WEBAUTHN_RP_ID"] = "localhost";
 process.env["WEBAUTHN_ORIGIN"] = "https://localhost";
 
-const sha256 = (b: Buffer): Buffer => crypto.createHash("sha256").update(b).digest();
-const RP_ID = "localhost";
-const ORIGIN = "https://localhost";
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-
-function sign(challenge: string, decision: "approve" | "reject") {
-  const clientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: ORIGIN, crossOrigin: false }));
-  const authData = Buffer.concat([sha256(Buffer.from(RP_ID)), Buffer.from([0x05]), Buffer.alloc(4)]);
-  const signature = crypto.sign("sha256", Buffer.concat([authData, sha256(clientData)]), privateKey);
-  return { decision, credentialId: "cred-http", clientDataJSON: clientData.toString("base64url"), authenticatorData: authData.toString("base64url"), signature: signature.toString("base64url") };
-}
+// One simulated authenticator: enrolled through the real registration ceremony, then used to sign decisions.
+const auth = new SoftAuthenticator();
+const sign = (challenge: string, decision: "approve" | "reject") => ({ decision, ...auth.assert(challenge) });
 
 let h: Harness;
 before(async () => { h = await startHarness(); });
@@ -38,7 +29,7 @@ test("unauthenticated approver surface is refused", async () => {
 test("register passkey → propose → inbox → signed approve → executor runs", async () => {
   const cookie = adminCookie();
   // 1. enrol the caller's passkey public key
-  const reg = await h.req("/approvals/passkey", { method: "POST", cookie, body: { credentialId: "cred-http", publicKeySpki: spki } });
+  const reg = await enrolPasskey(h.req, cookie, auth);
   assert.equal(reg.status, 201);
 
   // 2. a proposal raised by SOMEONE ELSE (so the admin caller may approve it), on a single manager stage
@@ -68,7 +59,7 @@ test("register passkey → propose → inbox → signed approve → executor run
 test("admin/PMO can revoke a named user's passkeys and everyone's; unauth is refused", async () => {
   const cookie = adminCookie(); // harness admin holds pmo+ via hierarchy
   // enrol a victim's key, then revoke by name
-  await h.req("/approvals/passkey", { method: "POST", cookie, body: { credentialId: "cred-http", publicKeySpki: spki } });
+  assert.equal((await enrolPasskey(h.req, cookie, auth)).status, 201);
   const revoke = await h.req("/approvals/passkey/revoke", { method: "POST", cookie, body: { sub: "u-harness" } });
   assert.equal(revoke.status, 200);
   assert.deepEqual((await json(await h.req("/approvals/passkey", { method: "GET", cookie }))).credentials, []);
@@ -117,16 +108,17 @@ test("an autonomous principal is refused from the human approver surface (no ses
   // No actor is minted → the approver surface reads as unauthenticated (401), never as a human approver.
   assert.equal((await h.req("/approvals/inbox", { method: "GET", cookie: bot })).status, 401);
   // Cannot enrol a human passkey (403), and cannot sign a responsibility acceptance (403).
-  assert.equal((await h.req("/approvals/passkey", { method: "POST", cookie: bot, body: { credentialId: "c", publicKeySpki: spki } })).status, 403);
+  assert.equal((await enrolPasskey(h.req, bot, auth)).status, 403);
+  assert.equal((await h.req("/approvals/passkey", { method: "POST", cookie: bot, body: auth.register("x") })).status, 403);
   assert.equal((await h.req("/approvals/workflow-acceptances/wf-x", { method: "POST", cookie: bot, body: sign("x", "approve") })).status, 403);
   // An `agent:`-namespaced sub is treated the same way.
   const agent = cookie({ sub: "agent:run-9:approver", name: "a", email: "a@x.io", roles: ["omni-admins"] });
-  assert.equal((await h.req("/approvals/passkey", { method: "POST", cookie: agent, body: { credentialId: "c", publicKeySpki: spki } })).status, 403);
+  assert.equal((await enrolPasskey(h.req, agent, auth)).status, 403);
 });
 
 test("a tampered signature is refused (403), executor does not run", async () => {
   const cookie = adminCookie();
-  await h.req("/approvals/passkey", { method: "POST", cookie, body: { credentialId: "cred-http", publicKeySpki: spki } });
+  assert.equal((await enrolPasskey(h.req, cookie, auth)).status, 201);
   const { createProposal, registerApprovalExecutor } = await import("../lib/approval-service");
   let ran = false;
   registerApprovalExecutor("http-nope", () => { ran = true; });

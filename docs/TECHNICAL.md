@@ -344,7 +344,19 @@ schemas live in `lib/api-client-react` / `lib/api-zod` (do not hand-edit).
 - **Strong re-auth (step-up):** privileged actions require a fresh
   re-authentication — passkey/TOTP, or a provider round-trip (OIDC `prompt=login` +
   `auth_time`, SAML `ForceAuthn`, OAuth2 `prompt=login`), each bound to the same
-  `sub`. The gateway never self-stamps step-up for a real auth method. Every
+  `sub`. The gateway never self-stamps step-up for a real auth method.
+  **Enrolling** a factor is itself gated: `POST /approvals/passkey/options`,
+  `POST /approvals/passkey` and `POST /auth/totp/enrol` return
+  `403 { code: "reauth_required", method }` unless the session proved its identity
+  inside the step-up window — the login itself, a step-up, or (in-app accounts)
+  `POST /auth/local/reauth`, which opens enrolment only and never satisfies
+  `requireStepUp`. Passkey enrolment is a server-verified WebAuthn registration
+  (server-issued one-time challenge; the stored key is the one the server extracts
+  from the attested credential data). *Limit:* attestation format `none` is accepted
+  by default, so a passkey is not proven hardware-bound unless
+  `WEBAUTHN_REQUIRE_ATTESTATION=true` (fails closed; pin roots with
+  `WEBAUTHN_ATTESTATION_ROOTS`). Set `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` to the
+  site's domain — they default to `localhost`. Every
   auth/crypto primitive is backed by a peer-reviewed library (OIDC/OAuth2 via
   `openid-client`, JWS via `jose`, SAML via `@node-saml/node-saml`, sealing via
   Node AES-256-GCM) — provenance table in [AUTH-PROVENANCE.md](AUTH-PROVENANCE.md).

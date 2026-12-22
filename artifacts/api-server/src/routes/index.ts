@@ -182,7 +182,7 @@ router.use(billingWebhookRouter);
 // spam) — tighter than the general apiLimiter and applied just to these endpoints.
 // (`/portal/invites` sends an email to a caller-supplied address, like `/auth/magic/request`, so it rides
 //  the same strict per-IP throttle even though it's manager-gated — bounds invite-email abuse.)
-router.use(["/auth/login", "/auth/step-up", "/auth/saml/login", "/auth/oauth2/login", "/auth/magic/request", "/auth/local", "/auth/local/bootstrap", "/auth/passkey/step-up", "/auth/totp/confirm", "/auth/totp/step-up", "/auth/totp/disable", "/portal/invites", "/break-glass/lockdown", "/break-glass/release", "/break-glass/status"], loginLimiter);
+router.use(["/auth/login", "/auth/step-up", "/auth/saml/login", "/auth/oauth2/login", "/auth/magic/request", "/auth/local", "/auth/local/bootstrap", "/auth/local/reauth", "/auth/passkey/step-up", "/auth/totp/confirm", "/auth/totp/step-up", "/auth/totp/disable", "/portal/invites", "/break-glass/lockdown", "/break-glass/release", "/break-glass/status"], loginLimiter);
 router.use(authRouter);
 
 // Break-glass containment — the IdP-INDEPENDENT panic button for admin impersonation. Self-authed by

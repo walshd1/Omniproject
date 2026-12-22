@@ -17,7 +17,7 @@ SHA-pinned actions in `ci.yml`, fail-closed advisory audit, `minimumReleaseAge`)
 The real issues cluster in the **auth fallback** and the **egress IP-range parser**.
 
 Five fixes are landed in this change with regression tests; the remainder are documented
-with recommended patches (one, H1, needs a design decision — see below).
+with recommended patches. (H1, which needed a design decision, was fixed in a follow-up — see below.)
 
 ---
 
@@ -85,23 +85,42 @@ with recommended patches (one, H1, needs a design decision — see below).
 
 ## Recommended (verified; patch proposed, not yet applied)
 
-### H1 — Passkey / TOTP enrolment is ungated and ceremony-free · **High** · NEEDS DECISION
+### H1 — Passkey / TOTP enrolment is ungated and ceremony-free · **High** · **FIXED (2026-12, both options)**
 - **Where:** `artifacts/api-server/src/routes/approvals.ts` (`POST /approvals/passkey`, `requireAuth`
-  only) → `artifacts/api-server/src/lib/passkey.ts` `registerCredential` (stores an attacker-supplied
+  only) → `artifacts/api-server/src/lib/passkey.ts` `registerCredential` (stored an attacker-supplied
   SPKI with **no** WebAuthn create ceremony / attestation / challenge). Same shape for TOTP enrol.
 - **Attack:** a hijacked session whose IdP claims map to admin/PMO but which was withheld the authority
-  for lack of strong auth (`hasStrongAuth`) can enrol a locally-generated key, then pass
+  for lack of strong auth (`hasStrongAuth`) could enrol a locally-generated key, then pass
   `/auth/passkey/step-up` by signing the server challenge with it (authoring its own `clientDataJSON`)
-  — self-minting `amr:["hwk"]` + a fresh `stepUpAt`. This defeats the hardware-MFA gate on pmo/admin
+  — self-minting `amr:["hwk"]` + a fresh `stepUpAt`. That defeated the hardware-MFA gate on pmo/admin
   **and** every `requireStepUp` action (key revocation, role-map edits, egress/governance, the raw
-  escape hatch). Confirmed at the route/code level; the step-up ceremony is self-consistent against the
-  attacker-enrolled key.
-- **Why not auto-fixed:** the correct fix (verify the full WebAuthn registration ceremony — challenge +
-  origin + rpIdHash + attestation — at enrolment, and/or require a fresh re-auth before enrol) has
-  **bootstrap-flow implications** (first-passkey enrolment is intentionally how a local admin gains
-  strong auth), and landing a wrong ceremony check could lock admins out. **Decision needed:** (a) full
-  attestation verification, or (b) require a fresh password/IdP re-auth immediately before enrolment
-  (closes the hijack path without attestation), or (c) both. I'll implement whichever you pick.
+  escape hatch).
+- **Fix (b) — fresh re-authentication before enrolment** (`lib/step-up.ts` `enrolmentReauthDenial`).
+  Passkey enrolment (both steps) and `POST /auth/totp/enrol` now refuse a session that has not proven
+  its identity inside the step-up window (`STEP_UP_MINUTES`, default 5) with
+  `403 { code: "reauth_required", method }`. Any one of these counts: the login itself (`authAt`,
+  stamped only by the login paths, so first-factor enrolment right after sign-in — the local-admin
+  bootstrap — needs no extra prompt); a step-up (`stepUpAt`); or, for an in-app account, a password
+  re-check via the new `POST /auth/local/reauth` (`reauthAt`). An impossible-travel flag voids the
+  login anchor and any anchor stamped before it. The password re-check deliberately does **not** stamp
+  `stepUpAt` or a strong `amr`: it opens enrolment only, never a step-up-gated action. **This is the
+  control that stops a session holder.**
+- **Fix (a) — server-verified registration ceremony** (`lib/webauthn-registration.ts`, via
+  `@simplewebauthn/server`). The server issues a one-time, per-user challenge
+  (`POST /approvals/passkey/options`) and verifies the authenticator's response — `webauthn.create`
+  type, challenge, origin, rpIdHash, user-present + user-verified, ES256 — then stores the public key
+  **it extracted** from the attested credential data. A client-asserted `publicKeySpki` is no longer
+  accepted at all.
+- **Residual, stated plainly.** By default the ceremony accepts attestation format `none` (Apple's
+  synced passkeys never attest), and a `none` registration can be produced in software — so (a) binds
+  the key to this server's challenge and origin but does **not** prove a hardware authenticator; (b) is
+  what closes the hijack. Deployments that need hardware-backed keys set
+  `WEBAUTHN_REQUIRE_ATTESTATION=true`, which **fails closed**: it refuses `none`, self-attestation, and
+  any chain in a format with no trust anchors (the verifier skips path validation when it has none, so
+  a bare chain proves nothing) — pin vendor roots with `WEBAUTHN_ATTESTATION_ROOTS`. A cookie stolen
+  *inside* the freshness window is still fresh; that is the same exposure every sudo-mode design carries.
+- **Regression tests:** `__tests__/enrolment-reauth-routes.test.ts` (the hijack, end to end, in real
+  non-demo auth), `lib/webauthn-registration.test.ts`, `lib/step-up.test.ts`.
 
 ### EGRESS-2 — `guardedLookup` TOCTOU on the hardened broker keep-alive path · **Medium** · patch proposed
 - **Where:** `artifacts/api-server/src/lib/egress.ts` `guardedLookup` (wired in `broker-transport.ts`).

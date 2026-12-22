@@ -1,7 +1,10 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { getSession } from "./auth";
 import { hasRole, requireRole, ROLES } from "../lib/rbac";
-import { registerCredential, credentialsFor, revokeCredentials, revokeAllCredentials, AssertionError } from "../lib/passkey";
+import { credentialsFor, revokeCredentials, revokeAllCredentials, AssertionError } from "../lib/passkey";
+import { beginRegistration, finishRegistration, attestationRequired } from "../lib/webauthn-registration";
+import { enrolmentReauthDenial } from "../lib/step-up";
+import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   inboxFor, challengeForStage, submitDecision, redirectProposal, bypassProposal,
   challengeForBypass, ApprovalServiceError, type SignedDecision,
@@ -71,18 +74,61 @@ function fail(res: Response, err: unknown, req: Request, action: string): void {
 }
 
 // ── Passkey enrolment ────────────────────────────────────────────────────────
-// POST /approvals/passkey — register this user's passkey PUBLIC key (from the browser's create ceremony).
-router.post("/approvals/passkey", async (req: Request, res: Response) => {
+// Enrolment is a two-step, server-verified WebAuthn registration ceremony, and BOTH steps demand a fresh
+// proof of identity (security audit H1 — a held session used to be enough to enrol an arbitrary key and then
+// step up with it):
+//   1. POST /approvals/passkey/options — the server issues the one-time challenge + creation options.
+//   2. POST /approvals/passkey         — the browser returns the authenticator's attestation; the server
+//      verifies the ceremony and stores the public key IT extracted (never one the client asserts).
+
+/** The human, freshly-re-authenticated session allowed to enrol — or null once a response has been sent. */
+function enrolmentSession(req: Request, res: Response, action: string): { sub: string; name?: string | undefined; email?: string | undefined } | null {
   const s = getSession(req);
-  if (!s?.sub) { res.status(401).json({ error: "authentication required" }); return; }
-  if (isAutonomousSub(s.sub)) { res.status(403).json({ error: "autonomous principals cannot enrol a human passkey" }); return; }
-  const credentialId = str((req.body as Record<string, unknown>)?.["credentialId"], 512);
-  const publicKeySpki = str((req.body as Record<string, unknown>)?.["publicKeySpki"], 4096);
-  if (!credentialId || !publicKeySpki) { res.status(400).json({ error: "credentialId and publicKeySpki are required" }); return; }
+  if (!s?.sub) { res.status(401).json({ error: "authentication required" }); return null; }
+  if (isAutonomousSub(s.sub)) { res.status(403).json({ error: "autonomous principals cannot enrol a human passkey" }); return null; }
+  const denial = enrolmentReauthDenial(s, Date.now());
+  if (denial) {
+    recordRequestAudit(req, { category: "request", action, write: true, result: "error", status: 403 });
+    res.status(403).json(denial);
+    return null;
+  }
+  return s;
+}
+
+/** Shape-check a WebAuthn registration response (the browser's `PublicKeyCredential` as base64url JSON). */
+function parseRegistration(body: unknown): RegistrationResponseJSON | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const r = (b["response"] ?? {}) as Record<string, unknown>;
+  const id = str(b["id"], 1024);
+  const clientDataJSON = str(r["clientDataJSON"], 8192);
+  const attestationObject = str(r["attestationObject"], 65536); // a full attestation carries a cert chain
+  if (!id || b["type"] !== "public-key" || !clientDataJSON || !attestationObject) return null;
+  return { id, rawId: str(b["rawId"], 1024) ?? id, type: "public-key", response: { clientDataJSON, attestationObject }, clientExtensionResults: {} };
+}
+
+// POST /approvals/passkey/options — begin enrolment: issue the challenge + `navigator.credentials.create` options.
+router.post("/approvals/passkey/options", async (req: Request, res: Response) => {
+  const s = enrolmentSession(req, res, "approval.passkey.register");
+  if (!s) return;
   try {
-    const cred = await registerCredential(s.sub, { credentialId, publicKeySpki });
-    recordAudit({ ts: cred.createdAt, category: "request", action: "approval.passkey.register", actor: actorForAudit(req), write: true, result: "success" });
-    res.status(201).json({ credentialId: cred.credentialId, createdAt: cred.createdAt });
+    const options = await beginRegistration(s.sub, s.email || s.name || s.sub);
+    res.json({ options, attestation: attestationRequired() ? "required" : "none" });
+  } catch (err) { fail(res, err, req, "approval.passkey.register"); }
+});
+
+// POST /approvals/passkey — finish enrolment: verify the registration ceremony and store the attested key.
+router.post("/approvals/passkey", async (req: Request, res: Response) => {
+  const s = enrolmentSession(req, res, "approval.passkey.register");
+  if (!s) return;
+  const registration = parseRegistration(req.body);
+  if (!registration) {
+    res.status(400).json({ error: "A WebAuthn registration response is required (start with POST /approvals/passkey/options)." });
+    return;
+  }
+  try {
+    const cred = await finishRegistration(s.sub, registration);
+    recordAudit({ ts: cred.createdAt, category: "request", action: "approval.passkey.register", actor: actorForAudit(req), write: true, result: "success", meta: { attestationFmt: cred.attestationFmt, attested: cred.attested === true } });
+    res.status(201).json({ credentialId: cred.credentialId, createdAt: cred.createdAt, attested: cred.attested === true });
   } catch (err) { fail(res, err, req, "approval.passkey.register"); }
 });
 
@@ -90,7 +136,7 @@ router.post("/approvals/passkey", async (req: Request, res: Response) => {
 router.get("/approvals/passkey", async (req: Request, res: Response) => {
   const s = getSession(req);
   if (!s?.sub) { res.status(401).json({ error: "authentication required" }); return; }
-  res.json({ credentials: (await credentialsFor(s.sub)).map((c) => ({ credentialId: c.credentialId, createdAt: c.createdAt })) });
+  res.json({ credentials: (await credentialsFor(s.sub)).map((c) => ({ credentialId: c.credentialId, createdAt: c.createdAt, attested: c.attested === true })) });
 });
 
 // ── Revocation (admin/PMO governance) ───────────────────────────────────────

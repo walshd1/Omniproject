@@ -106,6 +106,14 @@ export interface Session extends SessionUser {
   kver?: number;
   /** Epoch ms of the last step-up (re-authentication) — gates the highest-risk actions. */
   stepUpAt?: number;
+  /** Epoch ms this session was established by a REAL authentication (stamped once, by the login paths
+   *  only — never by a re-seal). Lets a just-signed-in user enrol a second factor without a redundant
+   *  prompt; see lib/step-up.ts's reauthFresh. Absent on a legacy cookie, which then counts as stale. */
+  authAt?: number;
+  /** Epoch ms of the last PRIMARY-credential re-check (POST /auth/local/reauth — a local user re-entering
+   *  their password). Deliberately separate from `stepUpAt`: it gates second-factor ENROLMENT only and
+   *  never satisfies requireStepUp, so a password alone cannot unlock a step-up-gated action. */
+  reauthAt?: number;
   /** Epoch ms this login was flagged as an implausible jump from the same principal's
    *  previous login location (lib/impossible-travel.ts). Invalidates any step-up minted
    *  before it — see lib/step-up.ts's stepUpFresh. */

@@ -48,7 +48,7 @@ import { isProductionLike } from "../lib/dev-mode-guard";
 import { ensureCsrfCookie, setCsrfCookie, newCsrfToken } from "../lib/csrf";
 import { checkLogin } from "../lib/impossible-travel";
 import { recordAudit, recordRequestAudit } from "../lib/audit";
-import { stepUpFresh, stepUpWindowMs } from "../lib/step-up";
+import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial } from "../lib/step-up";
 
 const router = Router();
 
@@ -273,7 +273,10 @@ function setSession(res: Response, session: Session): void {
  * were a bug surface.
  */
 function establishSession(res: Response, session: Session): void {
-  setSession(res, session);
+  // `authAt` marks a REAL authentication (every caller is a login path). It is what lets a just-signed-in
+  // user enrol a second factor without a redundant re-auth prompt (lib/step-up reauthFresh) — and, being
+  // stamped only here, it can never be refreshed by a mere re-seal of a held cookie.
+  setSession(res, { ...session, authAt: Date.now() });
   setCsrfCookie(res, newCsrfToken()); // fresh CSRF token per login (rotation)
 }
 
@@ -760,6 +763,28 @@ router.post("/auth/local/bootstrap", async (req, res) => {
   res.status(201).json({ ok: true, user });
 });
 
+// ── Local password RE-CHECK (fresh proof of the primary credential) ──────────────────────────────────
+// A local session has no IdP to round-trip through, so this is how its holder proves — right now — that they
+// know the account password. On success it stamps `reauthAt`, which satisfies ONLY the second-factor
+// enrolment gate (lib/step-up reauthFresh). It deliberately does NOT stamp `stepUpAt` or add a strong `amr`:
+// a password alone must never unlock a step-up-gated action or the admin/PMO strong-auth requirement.
+// Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path.
+router.post("/auth/local/reauth", (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  if (s.local !== true || !userDirectoryEnabled() || !credentialsEnabled()) {
+    res.status(404).json({ error: "Password re-authentication is only available to in-app accounts." }); return;
+  }
+  const password = typeof (req.body as { password?: unknown } | undefined)?.password === "string" ? (req.body as { password: string }).password : "";
+  if (!password || !verifyPassword(s.sub, password)) {
+    recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "error", status: 401 });
+    res.status(401).json({ error: "That password is incorrect." }); return;
+  }
+  setSession(res, { ...s, reauthAt: Date.now() });
+  recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "success" });
+  res.json({ ok: true, windowMs: stepUpWindowMs() });
+});
+
 // ── Passkey STEP-UP (upgrade a session to strong auth) ────────────────────────────
 // A local password session is amr:["pwd"] — NOT strong — so with LOCAL_ADMIN_REQUIRE_PASSKEY on it can't hold
 // admin/PMO until the user proves a hardware-bound passkey. This WebAuthn step-up verifies an assertion from a
@@ -981,6 +1006,13 @@ router.post("/auth/totp/enrol", (req, res) => {
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   if (!totpStoreEnabled()) { res.status(503).json({ error: "Two-factor is not configured on this instance (set OMNI_CONFIG_DIR or TOTP_FILE)." }); return; }
   if (getTotp(s.sub)?.confirmed) { res.status(409).json({ error: "Two-factor is already enabled. Disable it first to re-enrol." }); return; }
+  // Enrolling a factor needs a FRESH proof of identity, not just a held cookie — otherwise a hijacked session
+  // mints its own authenticator and steps up with it (audit H1). Same gate as passkey enrolment.
+  const denial = enrolmentReauthDenial(s, Date.now());
+  if (denial) {
+    recordRequestAudit(req, { category: "request", action: "auth.totp.enrol", write: true, result: "error", status: 403 });
+    res.status(403).json(denial); return;
+  }
   const secret = generateTotpSecret();
   beginEnrolment(s.sub, secret, Date.now());
   const account = s.email || s.sub;

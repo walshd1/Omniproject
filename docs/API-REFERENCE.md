@@ -109,7 +109,8 @@ Approval-chain endpoints — the human, passkey-signed approver surface (design 
 
 | Method | Path | Gate | Description |
 | --- | --- | --- | --- |
-| POST | `/api/approvals/passkey` | — | POST /approvals/passkey — register this user's passkey PUBLIC key (from the browser's create ceremony). |
+| POST | `/api/approvals/passkey/options` | — | POST /approvals/passkey/options — begin enrolment: issue the challenge + `navigator.credentials.create` options. |
+| POST | `/api/approvals/passkey` | — | POST /approvals/passkey — finish enrolment: verify the registration ceremony and store the attested key. |
 | GET | `/api/approvals/passkey` | — | GET /approvals/passkey — this user's registered passkeys (metadata only, never key material secrets). |
 | POST | `/api/approvals/passkey/revoke` | requireRole(pmo) | Revocation (admin/PMO governance) POST /approvals/passkey/revoke — revoke a NAMED user's passkeys (compromise, role change, suspension). |
 | POST | `/api/approvals/passkey/revoke-all` | requireRole(pmo) | POST /approvals/passkey/revoke-all — revoke EVERYONE's passkeys (emergency reset). |
@@ -163,6 +164,7 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | GET | `/api/auth/magic/verify` | — | Verify a magic token and establish the session (single-use). |
 | POST | `/api/auth/local` | — | present at login time, so the CSRF gate naturally exempts these (defence rides the per-IP loginLimiter). |
 | POST | `/api/auth/local/bootstrap` | — | user exists, this 404s and further accounts go through the admin-gated /api/users route. |
+| POST | `/api/auth/local/reauth` | — | Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path. |
 | POST | `/api/auth/passkey/step-up/challenge` | — | — |
 | POST | `/api/auth/passkey/step-up` | — | — |
 | POST | `/api/auth/logout` | — | POST /api/auth/logout |

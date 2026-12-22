@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { SoftAuthenticator, enrolPasskey } from "./_webauthn";
 
 /**
  * Proof decision → APPROVAL CHAIN binding (roadmap 2.4 slice 4), end-to-end over the real app. When an admin
@@ -24,16 +25,9 @@ process.env["WEBAUTHN_ORIGIN"] = "https://localhost";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "proof-approval-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 
-const sha256 = (b: Buffer): Buffer => crypto.createHash("sha256").update(b).digest();
-const RP_ID = "localhost", ORIGIN = "https://localhost";
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-function sign(challenge: string, decision: "approve" | "reject") {
-  const clientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: ORIGIN, crossOrigin: false }));
-  const authData = Buffer.concat([sha256(Buffer.from(RP_ID)), Buffer.from([0x05]), Buffer.alloc(4)]);
-  const signature = crypto.sign("sha256", Buffer.concat([authData, sha256(clientData)]), privateKey);
-  return { decision, credentialId: "cred-proof", clientDataJSON: clientData.toString("base64url"), authenticatorData: authData.toString("base64url"), signature: signature.toString("base64url") };
-}
+// One simulated authenticator: enrolled through the real registration ceremony, then used to sign decisions.
+const auth = new SoftAuthenticator();
+const sign = (challenge: string, decision: "approve" | "reject") => ({ decision, ...auth.assert(challenge) });
 
 let server: Server;
 let base: string;
@@ -89,7 +83,7 @@ test("a bound proof decision is held for a passkey-signed sign-off, then applied
   assert.equal(((await json(await req(`/proofs/${proof.id}`))) as { decision: string }).decision, "pending");
 
   // 3. A DIFFERENT approver enrols a passkey, sees the proposal, and signs off.
-  assert.equal((await req("/approvals/passkey", { method: "POST", cookie: APPROVER, body: { credentialId: "cred-proof", publicKeySpki: spki } })).status, 201);
+  assert.equal((await enrolPasskey(req, APPROVER, auth)).status, 201);
   const inbox = await json(await req("/approvals/inbox", { cookie: APPROVER }));
   assert.ok(inbox.inbox.some((e: { id: string }) => e.id === pending.proposalId), "the proposal is in the approver's inbox");
   const ch = await json(await req(`/approvals/${pending.proposalId}/challenge`, { method: "POST", cookie: APPROVER, body: {} }));
@@ -110,7 +104,7 @@ test("the proposer cannot self-approve their own proof decision (separation of d
   const proof = (await json(await req("/proofs", { method: "POST", body: { name: "Poster", deliverable: DELIVERABLE, annotations: [] } }))) as { id: string };
   const pending = (await json(await req(`/proofs/${proof.id}/decision`, { method: "POST", body: { decision: "approved" } }))).pending as { proposalId: string };
   // The reviewer enrols + tries to sign their OWN proposal → refused (403), effect never runs.
-  await req("/approvals/passkey", { method: "POST", cookie: REVIEWER, body: { credentialId: "cred-proof", publicKeySpki: spki } });
+  assert.equal((await enrolPasskey(req, REVIEWER, auth)).status, 201);
   const ch = await req(`/approvals/${pending.proposalId}/challenge`, { method: "POST", cookie: REVIEWER, body: {} });
   // The proposer isn't eligible for the stage, so there's no challenge to sign (or the decision is refused).
   if (ch.status === 200) {
