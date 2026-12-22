@@ -61,8 +61,8 @@ trust boundary and must not become one.
 
 ## Catalogue freeze
 
-The catalogue is frozen at its current **42 backends** — `gen-vendors` (and so
-CI's drift-guard step) refuses to embed a 43rd+ backend until a flagship set
+The catalogue is frozen at its current **43 backends** — `gen-vendors` (and so
+CI's drift-guard step) refuses to embed a 44th+ backend until a flagship set
 spanning the catalogue's major categories is actually `verified`. This freeze is
 a **build-time contribution policy** on the shipped catalogue only — it does not
 (and is not meant to) constrain a deployment's own `$OMNI_CONFIG_DIR` vendor
@@ -72,8 +72,14 @@ unbounded.
 > **Baseline raised 41 → 42 for `invoice-ninja`.** The billing system-of-record
 > category (the `financials` capability) had no dedicated connector, and Invoice
 > Ninja is open-source + self-hostable — so it can actually be verified without a
-> paid tenant, unlike most SaaS backends. The freeze otherwise holds: no 43rd
-> backend until the flagship set below is `verified`.
+> paid tenant, unlike most SaaS backends.
+>
+> **Baseline raised 42 → 43 for `xwiki`.** The wiki / knowledge-base category had
+> no connector, and XWiki (XWiki SAS, France) is likewise open-source +
+> self-hostable, so it can be verified against a live instance without a paid
+> tenant. It maps spaces ↔ projects and pages ↔ issues, with page revisions giving
+> real history. The freeze otherwise holds: no 44th backend until the flagship set
+> below is `verified`.
 
 | Backend | Category |
 | --- | --- |

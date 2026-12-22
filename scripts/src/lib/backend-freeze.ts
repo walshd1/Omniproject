@@ -13,8 +13,12 @@
  * The baseline was raised from 41 to 42 to admit `invoice-ninja` — the billing
  * system-of-record category (the `financials` capability) had no dedicated
  * connector, and Invoice Ninja is open-source + self-hostable so it can actually
- * be verified without a paid tenant. The freeze otherwise holds: no 43rd backend
- * until the flagship set below is verified.
+ * be verified without a paid tenant.
+ *
+ * Raised again from 42 to 43 to admit `xwiki` — the wiki / knowledge-base category
+ * had no connector, and XWiki (XWiki SAS, France) is open-source + self-hostable so
+ * it too can be verified against a live instance without a paid tenant. The freeze
+ * otherwise holds: no 44th backend until the flagship set below is verified.
  *
  * SCOPE: this is a build-time contribution policy (called from `gen-vendors.ts`,
  * which embeds the SHIPPED catalogue), not a runtime security control. A
@@ -23,7 +27,7 @@
  * operator config, not catalogue growth this policy is meant to gate.
  */
 
-export const CATALOGUE_BASELINE_COUNT = 42;
+export const CATALOGUE_BASELINE_COUNT = 43;
 
 export const FLAGSHIP_BACKEND_IDS = ["jira", "asana", "salesforce", "servicenow", "sap"] as const;
 
