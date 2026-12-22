@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { getSession } from "../routes/auth";
+import { isDemoAuth } from "./auth-runtime";
 
 /**
  * Step-up (re-authentication) for the highest-risk actions (security item D).
@@ -31,6 +32,59 @@ export function stepUpFresh(session: { stepUpAt?: number; impossibleTravelAt?: n
   if (!session?.stepUpAt || now - session.stepUpAt >= stepUpWindowMs()) return false;
   if (session.impossibleTravelAt && session.impossibleTravelAt > session.stepUpAt) return false;
   return true;
+}
+
+/** The session fields the enrolment re-auth gate reads. */
+export interface ReauthSession {
+  stepUpAt?: number | undefined;
+  reauthAt?: number | undefined;
+  authAt?: number | undefined;
+  impossibleTravelAt?: number | undefined;
+  local?: boolean | undefined;
+}
+
+/**
+ * Has this session PROVEN ITS IDENTITY recently enough to enrol a new second factor (passkey / TOTP)?
+ *
+ * Enrolment is the one place a mere session holder could mint their own strong factor: without this gate a
+ * hijacked cookie enrols an attacker-held key, then "steps up" with it (security audit H1). So enrolment
+ * demands evidence the person at the keyboard holds the account's credential NOW — any one of:
+ *   - a fresh step-up (`stepUpAt`: an IdP round-trip, a magic link, or an already-enrolled factor);
+ *   - a fresh primary-credential re-check (`reauthAt`: a local user re-entering their password);
+ *   - the login itself, when it happened inside the window (`authAt`) — so first-factor enrolment right
+ *     after sign-in (the local-admin bootstrap path) needs no redundant prompt.
+ * An impossible-travel flag voids the login anchor outright and any anchor stamped before the flag, exactly
+ * as it voids a step-up (see stepUpFresh).
+ */
+export function reauthFresh(session: ReauthSession | null | undefined, now: number): boolean {
+  if (!session) return false;
+  const windowMs = stepUpWindowMs();
+  const travelAt = session.impossibleTravelAt;
+  const live = (at: number | undefined): boolean => !!at && now - at < windowMs && now >= at;
+  for (const at of [session.stepUpAt, session.reauthAt]) {
+    if (live(at) && !(travelAt && travelAt > at!)) return true;
+  }
+  return live(session.authAt) && !travelAt;
+}
+
+/** How a session that failed {@link reauthFresh} can satisfy it — tells the SPA which prompt to show. */
+export function reauthMethodFor(session: ReauthSession): "password" | "step_up" {
+  return session.local === true ? "password" : "step_up";
+}
+
+/**
+ * The denial body for a stale enrolment attempt, or null when the caller may proceed. Demo mode has no real
+ * identity to protect (and confirms step-up in place), so it is exempt. Shared by the passkey routes
+ * (approvals.ts) and the TOTP routes (auth.ts) so both factors enforce the identical rule.
+ */
+export function enrolmentReauthDenial(session: ReauthSession, now: number): { error: string; code: "reauth_required"; method: "password" | "step_up"; windowMs: number } | null {
+  if (isDemoAuth() || reauthFresh(session, now)) return null;
+  return {
+    error: "Confirm it's you before adding a sign-in factor: re-authenticate, then try again.",
+    code: "reauth_required",
+    method: reauthMethodFor(session),
+    windowMs: stepUpWindowMs(),
+  };
 }
 
 /**

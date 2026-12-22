@@ -117,6 +117,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Security
 
+- **Second-factor enrolment can no longer be self-minted from a held session (audit H1, High).**
+  Enrolling a passkey or a TOTP authenticator now requires a **fresh proof of identity** — the login
+  itself, a step-up, or (in-app accounts) a password re-check via the new `POST /auth/local/reauth` —
+  inside the step-up window; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is
+  now a **server-verified WebAuthn registration ceremony** (`POST /approvals/passkey/options` →
+  `POST /approvals/passkey`, verified with `@simplewebauthn/server`): the server issues the one-time
+  challenge and stores the key it extracts; the old `{ credentialId, publicKeySpki }` body is rejected.
+  Opt-in `WEBAUTHN_REQUIRE_ATTESTATION` (+ `WEBAUTHN_ATTESTATION_ROOTS`) accepts only attested
+  authenticators and fails closed. **Operators:** set `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` to your
+  site's domain (now documented in `.env.example`); existing enrolled passkeys keep working.
+
 - **AI-depth capabilities (off by default, single `aiChat` egress seam).** Five additive AI features,
   all routing through the one governed chokepoint (kill switch → provider readiness → per-role model
   allowlist → token budget → DLP redaction → SSRF-guarded `safeFetch`):

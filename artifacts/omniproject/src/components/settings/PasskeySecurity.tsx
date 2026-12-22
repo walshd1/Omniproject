@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "../../lib/auth";
 import { passkeySupported, enrolPasskey, passkeyStepUp } from "../../lib/passkey";
+import { ReauthRequiredError, type ReauthMethod } from "../../lib/reauth";
+import { ReauthPrompt } from "./ReauthPrompt";
 
 /**
  * PASSKEY security — enrol a hardware passkey and STEP UP the current session to strong auth. This is what a
@@ -19,6 +21,8 @@ export function PasskeySecurity() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [busy, setBusy] = useState<"enrol" | "stepup" | null>(null);
+  // Set when the gateway wants a fresh proof of identity before it will enrol a factor (lib/reauth).
+  const [reauth, setReauth] = useState<ReauthMethod | null>(null);
 
   if (!auth?.authenticated) return null;
   const supported = passkeySupported();
@@ -27,9 +31,12 @@ export function PasskeySecurity() {
     if (!supported || busy) return;
     setBusy("enrol");
     try {
-      await enrolPasskey(auth.user?.sub ?? "user", "OmniProject");
+      await enrolPasskey();
+      setReauth(null);
       toast({ title: "PASSKEY ENROLLED", description: "You can now step up to strong auth with it." });
     } catch (e) {
+      // Not a failure: the session just has to prove who it is first — show the prompt, then retry.
+      if (e instanceof ReauthRequiredError) { setReauth(e.method); return; }
       toast({ title: "ENROLMENT FAILED", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
     } finally { setBusy(null); }
   };
@@ -68,6 +75,7 @@ export function PasskeySecurity() {
           </p>
         )}
         {!supported && <p className="text-xs text-muted-foreground">This browser doesn't support passkeys.</p>}
+        {reauth && <ReauthPrompt method={reauth} onDone={() => { setReauth(null); void enrol(); }} onCancel={() => setReauth(null)} />}
         <div className="flex gap-2">
           <Button type="button" variant="outline" disabled={!supported || busy !== null} onClick={() => void enrol()} data-testid="passkey-enrol">
             {busy === "enrol" ? "…" : "Enrol a passkey"}

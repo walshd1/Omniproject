@@ -278,7 +278,7 @@ can widen it further):
   **admin** (technical config). An admin-only, audited **role-mapping editor** maps
   IdP groups to roles at runtime. See [docs/ops/ROLES.md](docs/ops/ROLES.md).
 - **AI assist.** Connect a local model (Ollama) or a public model (OpenRouter / OpenAI / Anthropic). See [Your AI, your key, no credit meter](#your-ai-your-key-no-credit-meter).
-- **SSO & strong auth.** Env-gated **OIDC, SAML 2.0, generic OAuth 2.0, magic-link and native local users**, with **passkey / TOTP step-up re-authentication** gating privileged actions; demo mode when unconfigured. Every auth primitive is backed by a peer-reviewed library (nothing hand-rolled) — provenance mapped in [docs/AUTH-PROVENANCE.md](docs/AUTH-PROVENANCE.md).
+- **SSO & strong auth.** Env-gated **OIDC, SAML 2.0, generic OAuth 2.0, magic-link and native local users**, with **passkey / TOTP step-up re-authentication** gating privileged actions; demo mode when unconfigured. Adding a passkey or authenticator app itself needs a **recent sign-in**, and passkey enrolment is a **server-verified WebAuthn registration** — so a stolen session can't mint its own second factor. *Caveat:* by default a passkey is not proven to be hardware-bound (many authenticators, including Apple's synced passkeys, don't attest); set `WEBAUTHN_REQUIRE_ATTESTATION=true` to accept only attested authenticators. Each primitive's backing library is mapped in [docs/AUTH-PROVENANCE.md](docs/AUTH-PROVENANCE.md).
 - **Signed, verifiable releases.** Every tagged release publishes the `omni-shell` image to GHCR with **SLSA build-provenance and a CycloneDX SBOM as keyless (Sigstore) attestations bound to the image digest** — so a consumer can verify the exact image they pulled with `gh attestation verify oci://ghcr.io/<owner>/<repo>:<tag> --owner <owner>`. See [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md) · [docs/RELEASE.md](docs/RELEASE.md).
 - **Live backend certification.** `verify-backend` drives a backend's **catalogued** action templates — the exact strings the generated n8n workflow embeds — through a real **read + write round trip**, so a `verified` connector is *earned* against a live instance, not declared. See [docs/VERIFY-BACKENDS.md](docs/VERIFY-BACKENDS.md).
 - **Keyboard-driven.** `Cmd+K` palette and `g d/p/r/s/e` navigation.
@@ -417,7 +417,9 @@ tallied and surfaced (a `Data repaired` badge + `X-OmniProject-Data-Repaired` he
 so a flaky backend degrades visibly rather than corrupting a roll-up in silence.
 
 **Hardened by default:** OIDC/SAML/OAuth2 with full ID-token (JWKS) signature
-verification and **passkey / TOTP step-up re-auth** for privileged actions; signed
+verification and **passkey / TOTP step-up re-auth** for privileged actions (enrolling
+either factor needs a recent sign-in, and passkey registration is verified
+server-side; hardware attestation is opt-in, not assumed); signed
 httpOnly session cookies with a **production fail-fast** if the session secret is
 unset/default (or a known committed placeholder); **SSRF-guarded** admin-set
 outbound URLs (private / loopback / link-local / cloud-metadata / NAT64 ranges all

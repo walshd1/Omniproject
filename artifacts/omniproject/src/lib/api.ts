@@ -1,3 +1,4 @@
+import { reauthErrorFrom } from "./reauth";
 /** Fetch + parse JSON from a same-origin API endpoint. The one place the SPA's
  *  read helper lives, so query functions don't each re-declare it. On a non-OK
  *  response it throws the server's `error` (via `responseError`) instead of trying
@@ -42,7 +43,10 @@ export async function safeJson<T = Record<string, never>>(res: Response): Promis
 /** Build a step-up-aware Error from a failed response + its parsed body. Surfaces the
  *  server's `error`, but maps the `step_up_required` code to that exact message so callers
  *  can detect it and retry after a re-auth. `fallback` is the message when the body is empty. */
-export function responseError(res: Response, body: { error?: string; code?: string }, fallback?: string): Error {
+export function responseError(res: Response, body: { error?: string; code?: string; method?: string }, fallback?: string): Error {
   if (body.code === "step_up_required") return new Error("step_up_required");
+  // The enrolment gate (lib/reauth): a typed error the settings panels catch to prompt a re-auth and retry.
+  const reauth = reauthErrorFrom(body);
+  if (reauth) return reauth;
   return new Error(body.error ?? fallback ?? `Failed (${res.status})`);
 }

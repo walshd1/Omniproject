@@ -75,4 +75,32 @@ describe("TwoFactorAuth", () => {
     // idle → the enable button is enabled; there's no code field yet.
     expect(screen.getByRole("button", { name: /enable two-factor/i })).toBeEnabled();
   });
+
+  it("asks the user to confirm it's them when the gateway wants a fresh proof of identity, then retries", async () => {
+    const { ReauthRequiredError } = await import("../../lib/reauth");
+    h.enrol.mockRejectedValueOnce(new ReauthRequiredError("password")).mockResolvedValueOnce({ secret: "JBSWY3DPEHPK3PXP", otpauthUrl: "otpauth://totp/x" });
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderWithProviders(<TwoFactorAuth />);
+      fireEvent.click(screen.getByRole("button", { name: /enable two-factor/i }));
+      expect(await screen.findByTestId("reauth-prompt")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "hunter2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      await waitFor(() => expect(screen.getByAltText("Two-factor QR code")).toBeInTheDocument());
+      expect(h.enrol).toHaveBeenCalledTimes(2);
+      expect((fetchMock.mock.calls as unknown as [string][]).some(([url]) => url === "/api/auth/local/reauth")).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("lets the user back out of the re-auth prompt", async () => {
+    const { ReauthRequiredError } = await import("../../lib/reauth");
+    h.enrol.mockRejectedValue(new ReauthRequiredError("step_up"));
+    renderWithProviders(<TwoFactorAuth />);
+    fireEvent.click(screen.getByRole("button", { name: /enable two-factor/i }));
+    expect(await screen.findByTestId("reauth-prompt")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("reauth-prompt")).not.toBeInTheDocument();
+  });
 });

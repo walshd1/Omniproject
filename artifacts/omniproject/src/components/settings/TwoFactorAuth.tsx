@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useTotpStatus, enrolTotp, confirmTotp, disableTotp, qrDataUrl, totpStatusKey } from "../../lib/totp";
+import { ReauthRequiredError, type ReauthMethod } from "../../lib/reauth";
+import { ReauthPrompt } from "./ReauthPrompt";
 
 /**
  * App-native TOTP two-factor settings — enrol an authenticator app (scan the QR or type the secret), confirm
@@ -22,6 +24,8 @@ export function TwoFactorAuth() {
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // Set when the gateway wants a fresh proof of identity before it will enrol a factor (lib/reauth).
+  const [reauth, setReauth] = useState<ReauthMethod | null>(null);
 
   const fail = (e: unknown, fallback: string) =>
     toast({ title: "ERROR", description: e instanceof Error ? e.message : fallback, variant: "destructive" });
@@ -34,8 +38,13 @@ export function TwoFactorAuth() {
       setSecret(s);
       setQr(await qrDataUrl(otpauthUrl));
       setCode("");
+      setReauth(null);
       setMode("enrolling");
-    } catch (e) { fail(e, "Could not start enrolment."); } finally { setBusy(false); }
+    } catch (e) {
+      // Not a failure: the session just has to prove who it is first — show the prompt, then retry.
+      if (e instanceof ReauthRequiredError) setReauth(e.method);
+      else fail(e, "Could not start enrolment.");
+    } finally { setBusy(false); }
   };
 
   const confirm = async () => {
@@ -109,6 +118,7 @@ export function TwoFactorAuth() {
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">Add a second factor with an authenticator app (Google Authenticator, 1Password, …).</p>
             <Button type="button" onClick={startEnrol} disabled={busy}>Enable two-factor</Button>
+            {reauth && <ReauthPrompt method={reauth} onDone={() => { setReauth(null); void startEnrol(); }} onCancel={() => setReauth(null)} />}
           </div>
         )}
       </CardContent>

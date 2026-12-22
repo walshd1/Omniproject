@@ -29,6 +29,14 @@ export interface PasskeyCredential {
   publicKeySpki: string;
   alg: "ES256";
   createdAt: string;
+  /** The authenticator model id reported at registration (all-zero when the authenticator withholds it). */
+  aaguid?: string;
+  /** The attestation statement format presented at registration (`none`, `packed`, `apple`, …). Absent on a
+   *  credential enrolled before the registration ceremony was verified server-side. */
+  attestationFmt?: string;
+  /** True only when registration presented a certificate chain that validated against configured trust
+   *  anchors — i.e. the key is vouched for as hardware-backed. False/absent = no such assurance. */
+  attested?: boolean;
 }
 const CRED_PREFIX = "pk:cred:";
 const credKey = (sub: string): string => `${CRED_PREFIX}${sub}`;
@@ -50,11 +58,26 @@ function keyObjectFromSpki(spkiB64: string): crypto.KeyObject {
  *  counts against this). */
 export const MAX_PASSKEYS_PER_USER = 20;
 
-/** Register a passkey public key for a user. Validates the SPKI parses as an EC P-256 key before storing. */
-export async function registerCredential(sub: string, input: { credentialId: string; publicKeySpki: string }): Promise<PasskeyCredential> {
+/**
+ * Store a passkey public key for a user (validates the SPKI parses as an EC P-256 key first).
+ *
+ * This is the STORE primitive, not the enrolment gate: it trusts its caller. The only production caller is
+ * `finishRegistration` (lib/webauthn-registration), which passes a key the server itself extracted from a
+ * verified WebAuthn registration ceremony. The HTTP surface never accepts a client-asserted public key —
+ * doing so is what let a session holder enrol an arbitrary key (security audit H1).
+ */
+export async function registerCredential(
+  sub: string,
+  input: { credentialId: string; publicKeySpki: string; aaguid?: string; attestationFmt?: string; attested?: boolean },
+): Promise<PasskeyCredential> {
   if (!sub || !input.credentialId || !input.publicKeySpki) throw new AssertionError("sub, credentialId and publicKeySpki are required");
   keyObjectFromSpki(input.publicKeySpki); // throws if invalid
-  const cred: PasskeyCredential = { credentialId: input.credentialId, publicKeySpki: input.publicKeySpki, alg: "ES256", createdAt: new Date().toISOString() };
+  const cred: PasskeyCredential = {
+    credentialId: input.credentialId, publicKeySpki: input.publicKeySpki, alg: "ES256", createdAt: new Date().toISOString(),
+    ...(input.aaguid ? { aaguid: input.aaguid } : {}),
+    ...(input.attestationFmt ? { attestationFmt: input.attestationFmt } : {}),
+    ...(input.attested !== undefined ? { attested: input.attested } : {}),
+  };
   const existing = await credentialsFor(sub);
   const next = [...existing.filter((c) => c.credentialId !== cred.credentialId), cred];
   if (next.length > MAX_PASSKEYS_PER_USER) throw new AssertionError(`too many passkeys enrolled (max ${MAX_PASSKEYS_PER_USER}) — remove one first`);
@@ -116,6 +139,16 @@ export async function consumeChallenge(scope: string, presented: string): Promis
   if (!stored || stored !== presented) return false;
   await sharedKv.del(chalKey(scope));
   return true;
+}
+
+/** Take (read AND delete) whatever challenge is outstanding for `scope`, or null if none. For ceremonies
+ *  where the verifier compares the challenge itself (registration): the caller hands the taken value to the
+ *  verifier as the expected challenge, and it is already spent whether or not verification then succeeds. */
+export async function takeChallenge(scope: string): Promise<string | null> {
+  const stored = await sharedKv.get(chalKey(scope));
+  if (!stored) return null;
+  await sharedKv.del(chalKey(scope));
+  return stored;
 }
 
 // ── WebAuthn assertion verification (pure) ───────────────────────────────────
