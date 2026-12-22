@@ -1,0 +1,53 @@
+{
+  "actions": {
+    "create_issue": {
+      "method": "PUT",
+      "url": "={{ $env.XWIKI_INSTANCE_URL }}/rest/wikis/xwiki/spaces/{{ $json.body.payload.projectId }}/pages/{{ encodeURIComponent($json.body.payload.title) }}?media=json",
+      "body": "={{ JSON.stringify({ title: $json.body.payload.title, content: $json.body.payload.description || '' }) }}",
+      "note": "XWiki creates a page via PUT keyed by page name (derived here from the title); content carries the description. projectId is the space."
+    },
+    "delete_issue": {
+      "method": "DELETE",
+      "url": "={{ $env.XWIKI_INSTANCE_URL }}/rest/wikis/xwiki/spaces/{{ $json.body.payload.projectId }}/pages/{{ $json.body.payload.issueId }}",
+      "note": "issueId is the page name within the project space."
+    },
+    "list_issues": {
+      "method": "GET",
+      "url": "={{ $env.XWIKI_INSTANCE_URL }}/rest/wikis/xwiki/spaces/{{ $json.body.payload.projectId }}/pages?media=json",
+      "note": "Pages in the space (projectId) map to issues. For nested spaces use the spaces/<a>/spaces/<b> path."
+    },
+    "list_projects": {
+      "method": "GET",
+      "url": "={{ $env.XWIKI_INSTANCE_URL }}/rest/wikis/xwiki/spaces?media=json",
+      "note": "XWiki spaces map to OmniProject projects."
+    },
+    "update_issue": {
+      "method": "PUT",
+      "url": "={{ $env.XWIKI_INSTANCE_URL }}/rest/wikis/xwiki/spaces/{{ $json.body.payload.projectId }}/pages/{{ $json.body.payload.issueId }}?media=json",
+      "body": "={{ JSON.stringify({ title: $json.body.payload.title }) }}",
+      "note": "PUT updates the page; XWiki retains full page revision history → the history capability."
+    }
+  },
+  "authHeader": "=Bearer {{ $json.body.payload.userContext.token }}",
+  "capabilities": {
+    "baseline": true,
+    "blockers": false,
+    "financials": false,
+    "history": true,
+    "issues": true,
+    "portfolio": false,
+    "raid": false,
+    "resources": false,
+    "scheduling": false
+  },
+  "docsUrl": "https://www.xwiki.org/xwiki/bin/view/Documentation/UserGuide/Features/XWikiRESTfulAPI/",
+  "primaryRecord": "issue",
+  "id": "xwiki",
+  "label": "XWiki",
+  "notes": "XWiki (XWiki SAS, France) is an open-source wiki/knowledge platform, not a native issue tracker — mapped here as a lightweight, knowledge-linked work backend: spaces ↔ projects, pages (or an App-Within-Minutes tracker app's entries) ↔ issues. Page revisions give real history/optimistic concurrency. Open-source + self-hostable, so it can be verified against a live instance without a paid tenant. Note: XWiki's own JIRA extension is a read-only *display* macro (embed Jira issues in a page), not a sync — OmniProject federates the read+write path through the broker instead.",
+  "requiredEnv": [
+    "XWIKI_INSTANCE_URL"
+  ],
+  "verification": "catalogued",
+  "via": "HTTP + per-user token (XWiki OIDC extension; Basic auth also supported)"
+}
