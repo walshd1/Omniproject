@@ -79,10 +79,11 @@ export function brokerDispatcher(): Agent {
     // (VERIFY_PROBE_FANOUT_LIMIT concurrent probes) without opening unbounded sockets.
     connections: 32,
     // Pin the connection to a VALIDATED IP at connect time: guardedLookup refuses a hostname that
-    // resolves to a link-local/metadata address, closing the DNS-rebinding TOCTOU on the first
-    // broker hop (the residual the egress audit flagged) — while keeping the pooled keep-alive
-    // connection and mTLS. The caller's assertEgressAllowed still enforces the host allowlist /
-    // residency against the fixed BROKER_URL; this adds the IP-level floor safeFetch already has.
+    // resolves to a link-local/metadata address — and, under EGRESS_BLOCK_PRIVATE, to a private /
+    // loopback one — closing the DNS-rebinding TOCTOU on the first broker hop while keeping the
+    // pooled keep-alive connection and mTLS. The caller's assertEgressAllowed still enforces the
+    // host allowlist / residency against the fixed BROKER_URL (a hostname can't be rebound); this
+    // re-applies every ADDRESS-level rule at the moment the address is actually used.
     connect: { ...tls, lookup: guardedLookup },
   });
   cached = { agent, tls };

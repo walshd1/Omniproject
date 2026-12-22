@@ -2002,7 +2002,7 @@ Egress / SSRF guard for the gateway's outbound HTTP.
 | Function | What it does |
 | --- | --- |
 | `assertEgressAllowed` | Validate a URL is allowed for server-side egress; throws EgressError if not. |
-| `guardedLookup` | A `dns.lookup`-shaped resolver that VALIDATES every address before returning it, refusing (via an error callback) any link-local/metadata target so the socket never connects to one. |
+| `guardedLookup` | A `dns.lookup`-shaped resolver that VALIDATES every address before returning it, refusing (via an error callback) any disallowed target so the socket never connects to one. |
 | `__setEgressTransportForTest` | Install (or clear, with null) the TEST-ONLY transport seam used by safeFetch. |
 | `__setEgressLookupForTest` | Install (or clear, with null) the TEST-ONLY resolver seam used by safeFetch/assertEgressAllowed. |
 | `safeFetch` | fetch() with the egress guard applied first — throws EgressError before any network call when the target is disallowed. |
