@@ -1,28 +1,24 @@
 import type { BackendDefinition, ActionMapping } from "./backend-catalogue";
 import type { ContractAction } from "./backend-manifest";
+import { withGatewayAuth, type N8nNode, type N8nConnections } from "./n8n-gateway-auth";
 
 /**
  * Pure n8n workflow generator. Turns a backend manifest into a complete,
  * importable workflow implementing the OmniProject gateway contract:
  *
- *   Webhook → Verify short-circuit → Loop guard → Route(action)
- *           → per-action HTTP node → Normalize → Respond
+ *   Webhook → Gateway auth → Verify short-circuit → Loop guard → Route(action)
+ *           → per-action HTTP node → Normalize → Seal reply → Respond
+ *
+ * The gateway-authentication head and reply seal come from `withGatewayAuth` (n8n-gateway-auth.ts):
+ * the workflow serves ONLY requests the gateway sealed and signed, so its webhook URL is not a
+ * credential (audit WEBHOOK-1).
  *
  * Nothing here touches a backend or the network — it just builds JSON, so it's
  * fully unit-testable and keeps OmniProject stateless (the operator imports the
  * result into their own n8n).
  */
 
-interface WorkflowNode {
-  parameters: Record<string, unknown>;
-  id: string;
-  name: string;
-  type: string;
-  typeVersion: number;
-  position: [number, number];
-  credentials?: Record<string, { id: string; name: string }>;
-  notes?: string;
-}
+type WorkflowNode = N8nNode;
 
 interface N8nWorkflow {
   name: string;
@@ -31,7 +27,7 @@ interface N8nWorkflow {
   settings: { executionOrder: string };
   pinData: Record<string, never>;
   nodes: WorkflowNode[];
-  connections: Record<string, { main: Array<Array<{ node: string; type: "main"; index: number }>> }>;
+  connections: N8nConnections;
 }
 
 // Deterministic UUID-shaped ids (n8n references nodes by name in connections,
@@ -127,7 +123,8 @@ function codeNode(id: string, name: string, jsCode: string, pos: [number, number
 function buildScaffoldNodes(manifest: BackendDefinition, webhookPath: string, next: () => string) {
   const webhook: WorkflowNode = {
     parameters: { httpMethod: "POST", path: webhookPath, responseMode: "responseNode", options: {} },
-    id: next(), name: "Webhook", type: "n8n-nodes-base.webhook", typeVersion: 2, position: [-520, 320], notes: `POST body { action, payload, source, origin, idempotencyKey }.`,
+    id: next(), name: "Webhook", type: "n8n-nodes-base.webhook", typeVersion: 2, position: [-520, 320],
+    notes: `The gateway's sealed, signed POST. "Gateway auth" opens it to { action, payload, source, origin, idempotencyKey } — nothing else is served.`,
   };
   const verifyIf: WorkflowNode = {
     parameters: {
@@ -254,16 +251,20 @@ export function generateWorkflow(manifest: BackendDefinition, opts: { webhookPat
 
   const readOnlySuffix = opts.readOnly ? " (read-only)" : "";
   const readOnlyNote = opts.readOnly ? " Read-only: no write actions are included — this workflow cannot mutate the backend." : "";
-  return {
+  const requiredEnv = [...manifest.requiredEnv, ...GATEWAY_AUTH_ENV];
+  return withGatewayAuth({
     name: `OmniProject — ${manifest.label}${readOnlySuffix}`,
-    meta: { templateId: `omniproject-${manifest.id}`, description: `Generated OmniProject contract workflow for ${manifest.label}.${readOnlyNote} Set env: ${manifest.requiredEnv.join(", ")}.` },
+    meta: { templateId: `omniproject-${manifest.id}`, description: `Generated OmniProject contract workflow for ${manifest.label}.${readOnlyNote} Serves only requests sealed and signed by the gateway. Set env: ${requiredEnv.join(", ")}.` },
     active: false,
     settings: { executionOrder: "v1" },
     pinData: {},
     nodes,
     connections,
-  };
+  }, next);
 }
+
+/** What the n8n host must have set for the generated gateway-authentication nodes to run. */
+export const GATEWAY_AUTH_ENV: readonly string[] = ["BROKER_PSK", "NODE_FUNCTION_ALLOW_BUILTIN=crypto"];
 
 /** The node title a contract action gets in the generated workflow (e.g. "create_issue" → "Create Issue"). */
 export function titleFor(action: ContractAction): string {

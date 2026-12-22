@@ -16,8 +16,8 @@ license (Ed25519, public-key-only in the image), and CI posture (`pull_request` 
 SHA-pinned actions in `ci.yml`, fail-closed advisory audit, `minimumReleaseAge`) all held.
 The real issues cluster in the **auth fallback** and the **egress IP-range parser**.
 
-Five fixes are landed in this change with regression tests; the remainder are documented
-with recommended patches. (H1, which needed a design decision, was fixed in a follow-up — see below.)
+Five fixes landed with the audit, with regression tests. **Every remaining finding was fixed in
+follow-ups (2026-12)** — each entry below records what changed and what still depends on the operator.
 
 ---
 
@@ -83,7 +83,7 @@ with recommended patches. (H1, which needed a design decision, was fixed in a fo
 
 ---
 
-## Recommended (verified; patch proposed, not yet applied)
+## Fixed in follow-ups (2026-12)
 
 ### H1 — Passkey / TOTP enrolment is ungated and ceremony-free · **High** · **FIXED (2026-12, both options)**
 - **Where:** `artifacts/api-server/src/routes/approvals.ts` (`POST /approvals/passkey`, `requireAuth`
@@ -136,41 +136,105 @@ with recommended patches. (H1, which needed a design decision, was fixed in a fo
 - **Regression tests:** `lib/egress.test.ts` ("EGRESS-2: …"), including the public-then-private
   rebinding sequence; they fail against the pre-fix code.
 
-### WEBHOOK-1 — Generated n8n workflows have no webhook authentication · **High (architectural)** · patch proposed
-- **Where:** `lib/backend-catalogue/src/workflow-generator.ts` + `artifacts/n8n-blueprints/omniproject-core-sync.json`.
-- The gateway signs every broker request (`X-Omni-Sig`), but no generated/shipped workflow verifies it.
-  Anyone who learns the webhook URL (it leaks via `/setup/verify-workflow` responses, devtools, compose
-  files, the n8n UI) gets authenticated read/write to the backend with n8n's stored credential and an
-  arbitrary payload — no OmniProject session, role, scope, ruleset, or payload-guard applies; raw body
-  fields interpolate into backend request URLs (path/query shaping). **Patch:** generate the Webhook
-  node with n8n header-auth (or an HMAC-verify code node checking `X-Omni-Sig`), and document the
-  webhook URL as a bearer-equivalent secret. The gateway signing half already exists.
+### WEBHOOK-1 — Generated n8n workflows have no webhook authentication · **High (architectural)** · **FIXED (2026-12)**
+- **Where:** `lib/backend-catalogue/src/workflow-generator.ts` + every workflow under `artifacts/n8n-blueprints/`.
+- The gateway signs every broker request (`X-Omni-Sig`), but no generated/shipped workflow verified it.
+  Anyone who learned the webhook URL (compose files, the n8n UI, devtools, `/setup/verify-workflow`
+  responses) got read/write to the backend with n8n's stored credential and an arbitrary payload — no
+  OmniProject session, role, scope, ruleset or payload guard applied.
+- **Applying the fix found a second, larger defect.** Outside dev mode the gateway refuses to call a
+  live broker without `BROKER_PSK` (`broker/key-guard.ts`), and with it set it *seals* the request — the
+  body is ciphertext. The shipped workflows read the body as plaintext, and the Traefik compose set no
+  key at all. So as shipped, the production n8n path could not have carried a request: the audit's
+  "unauthenticated webhook" was reachable only by an attacker, never by the gateway.
+- **Fix:** `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) puts a `Gateway auth` →
+  `Authentic?` head on every Webhook node and a `Seal reply` before every response. The head opens the
+  AES-256-GCM envelope, verifies the signature (per-session key when the request is session-bound),
+  enforces a 5-minute freshness window and a one-time nonce, and answers `401` otherwise; with no key
+  configured it refuses everything. It is applied by the generator, by `POST /api/setup/generate-workflow`,
+  and to the two hand-maintained blueprints. The compose and k8s files now give the gateway and n8n the
+  same `BROKER_PSK` and give n8n the two settings the Code node needs; `guard-compose` fails CI if a
+  production compose file drops any of them.
+- **Regression tests:** `broker/n8n-gateway-auth.test.ts` drives the generated node source with the real
+  `ReferenceBroker` (accepts a real sealed+signed call; refuses plaintext, a wrong key, a tampered body,
+  a replay, a stale timestamp, a stripped or swapped signature, another session's key, and a missing
+  key / crypto module / env access). `lib/backend-catalogue/src/n8n-gateway-auth.test.ts` asserts that
+  in every catalogue backend's workflow and every shipped blueprint no node is reachable from a Webhook
+  except through the gate. Disabling the signature comparison makes three of the interop tests fail.
+- **How far this was verified, and what remains:**
+  - The node source was run inside n8n's own Code-node sandboxes taken from the published packages
+    (the 2.x task-runner require-resolver and the 1.x `@n8n/vm2` VM) with a real gateway-signed
+    request. **No full n8n instance was run** — `$env`, `$input` and node lookups were stand-ins, and
+    this environment has no Docker. Import a regenerated workflow and run the Configurator's Verify
+    before relying on it.
+  - **Existing installs must re-import their workflow** and set `BROKER_PSK`,
+    `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n.
+  - The replay guard is per workflow and best-effort across n8n queue-mode workers.
+  - Replies are sealed but carry no `X-Omni-Resp-Sig`; `BROKER_REQUIRE_RESP_SIG` is not supported with
+    the n8n workflows.
+  - Body fields still interpolate into backend request URLs. That is now reachable only by the gateway,
+    which validates them; the workflows themselves do not re-validate.
+  - `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` lets *any* Code node in that n8n read its environment — treat
+    workflow-edit rights on that n8n as equivalent to holding the key.
 
-### M2 — Logout does not revoke the session server-side · **Medium** · patch proposed
-- **Where:** `artifacts/api-server/src/routes/auth.ts` `POST /auth/logout` clears cookies only.
-  A captured cookie copy stays valid until idle (15 min) / absolute (4 h) expiry. **Patch:** call
-  `revokeSession(sub, sessionPublicId(session))` on logout (the machinery `/auth/sessions/revoke` uses).
+### M2 — Logout does not revoke the session server-side · **Medium** · **FIXED (2026-12)**
+- **Where:** `artifacts/api-server/src/routes/auth.ts` `POST /auth/logout` cleared cookies only, so a
+  captured cookie copy stayed valid until idle (15 min) / absolute (4 h) expiry.
+- **Fix:** logout now calls `revokeSession(sub, sessionPublicId(salt))` — the machinery
+  `/auth/sessions/revoke` uses — and audits `auth.logout`. Revocation is as durable as the session
+  registry: shared across replicas with `REDIS_URL`, per-process without it.
+- **Regression tests:** `__tests__/sessions-routes.test.ts` (a copied cookie is refused after logout).
 
-### Lower-severity (verified, patch in report)
-- **F2** `data-residency.ts` region match uses unanchored `startsWith` → match on parsed origin (operator-config only, Low).
-- **F3** `logger.ts` redaction misses two-level `req.body.password` (pino wildcards span one level); latent — add deep paths before logging any nested body (Low).
-- **SAML-1/2** SAML/OAuth2 step-up stamps freshness without proving re-auth; `validateInResponseTo:"ifPresent"` allows unsolicited-assertion replay without Redis → validate `AuthnInstant`; recommend `SAML_STRICT_REPLAY=1` (Low-Med, identity binding still holds).
+### Lower-severity · **FIXED (2026-12)**
+- **F2** Residency region rules matched URLs with an unanchored `startsWith`, so
+  `https://eu.example.com.evil.test` matched the rule for `https://eu.example.com`. Rules now match on
+  the parsed origin plus a whole-path-segment prefix (`urlHasPrefix`, `lib/residency-policy.ts`).
+- **F3** Log redaction covered one level of nesting; `req.body.password`-shaped fields two levels down
+  were not redacted. Redaction paths are now generated to depth 3 for every secret key
+  (`lib/logger.ts`). Deeper nesting is still not covered — do not log arbitrary request bodies.
+- **SAML-1 / OAuth2 step-up** A step-up through SAML or OAuth2 stamped the session "freshly
+  authenticated" without proof. **Worse than first reported:** the SAML step-up never asked the IdP to
+  re-authenticate at all — the library takes `forceAuthn` as a constructor option and ignores it
+  per call, so a step-up was a silent SSO round-trip. Now: step-up uses a dedicated SAML instance built
+  with `forceAuthn: true`, and is honoured only when the signed assertion's `AuthnInstant` is inside the
+  step-up window (OIDC: `auth_time`). The session's "authenticated at" time is the IdP's stated time,
+  not the time the round-trip finished, which also closes a walk-up bypass of the H1 enrolment gate.
+  **Residual:** OAuth2 has no standard proof of re-authentication. `auth_time` is honoured when a
+  provider returns it; otherwise a step-up round-trip is accepted by default and refused under the
+  new `OAUTH2_STEP_UP_STRICT=true`. An IdP that states no authentication time is treated as before.
+  **Behaviour change:** an SSO user whose IdP session is older than the step-up window is asked to
+  re-authenticate before enrolling a second factor.
+- **SAML-2** `validateInResponseTo: "ifPresent"` (the single-replica default without Redis) accepts
+  unsolicited assertions, so a captured one can be replayed until it expires. The default is unchanged —
+  forcing `always` would break IdP-initiated sign-in — but the security self-check now reports it
+  (`saml-replay-not-strict`, and `saml-replay-off` when strict replay is explicitly disabled), and
+  `.env.example` recommends `SAML_STRICT_REPLAY=1`. **Residual: operators must opt in.**
 
 ---
 
-## Deployment / CI hardening (deploy agent; verified by file read)
+## Deployment / CI hardening · **FIXED (2026-12)**
 
-- **CI-1 (Medium)** `release.yml` uses mutable tags for third-party actions (`docker/login-action@v4`,
-  `softprops/action-gh-release@v3`) while `ci.yml` SHA-pins everything — the release job holds the GHCR
-  push + Sigstore signing identity, so pin these to 40-char SHAs.
-- **CI-2 (Medium)** `ci.yml` downloads trivy/gitleaks/kubeconform with empty `*_SHA256` (same-origin
-  checksum only). Fill the digest pins.
-- **CI-3 (Low)** `github.head_ref`/`github.ref_name` interpolated into `run:` blocks (script-injection
-  class; `pull_request` + read-only token bound the blast radius) — move into `env:` and quote.
-- **TRUST_PROXY (Medium, operational)** none of the shipped compose/k8s artifacts set `TRUST_PROXY`, so
-  behind the documented Traefik topology `req.ip` is the proxy IP and the per-IP login/step-up limiter
-  collapses to one global bucket (cheap deployment-wide login DoS; impossible-travel inert). Set
-  `TRUST_PROXY=1` in the Traefik compose/k8s and document the direct-exposure caveat.
+- **CI-1 (Medium)** Third-party actions on mutable tags in the workflows that hold the registry push
+  and signing identity. Every action in every workflow is now pinned to a full commit SHA (resolved
+  from the upstream tags: `docker/login-action` v4.8.0, `actions/attest-build-provenance` v4.2.2,
+  `actions/attest-sbom` v4.1.0, `softprops/action-gh-release` v3.1.0, `github/codeql-action` v4.39.7).
+- **CI-2 (Medium)** trivy / gitleaks / kubeconform were checked only against a checksum file from the
+  same release. Their SHA-256 digests are now committed in `ci.yml` (computed from the release assets
+  and matching the publishers' checksum files); a re-published asset fails the job.
+- **CI-3 (Low)** `github.head_ref` / `github.ref_name` / `inputs.tag` were spliced into `run:`
+  scripts. They now travel as quoted environment variables in `ci.yml`, `release.yml` and
+  `backfill-attest.yml`.
+- `scripts/src/guard-workflows.test.ts` keeps all three true: it fails on an unpinned action, an empty
+  or malformed digest pin, or a caller-controlled expression inside a `run:` block. **Residual:** a
+  version bump of a pinned tool needs its digest updated by hand.
+- **TRUST_PROXY (Medium, operational)** No shipped artifact set `TRUST_PROXY`, so behind a proxy every
+  client shared the proxy's IP and the per-IP login/step-up limiter was one global bucket (a cheap
+  deployment-wide login lock-out; impossible-travel detection inert). Now `1` in the Traefik compose
+  and the k8s ConfigMap, default `1` (overridable) in the enterprise compose (loopback-published for
+  the operator's own proxy), and explicitly `0` in the slim compose, which is reached directly.
+  `guard-compose` fails CI if a compose file that bundles Traefik leaves it unset. **Residual:** it
+  is a hop count the operator must keep true — more than one proxy needs a higher number, and setting
+  it on a directly exposed port lets callers forge their IP.
 
 ---
 

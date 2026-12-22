@@ -156,6 +156,12 @@ config:
   PUBLIC_URL: "https://app.your-domain.com"
   AI_PROVIDER: "none"
   GENERIC_TIMEZONE: "UTC"
+  # Reverse-proxy hops in front of the pod. With ingress.enabled the chart sets "1" for you (the
+  # client IP then comes from the Ingress controller's X-Forwarded-For — without it every client
+  # shares the controller's IP and per-IP login throttling is one bucket). Set it yourself if you
+  # front the Service with your own proxy or a cloud load balancer adds a hop; leave it unset if
+  # the Service is reached directly, where X-Forwarded-For is whatever the caller typed.
+  # TRUST_PROXY: "1"
   # Shared real-time bus. REQUIRED before running >1 replica (else SSE notifications drop).
   # REDIS_URL: "redis://redis:6379"
   # ── Release provenance / promote-by-digest admission (docs/UPDATE-MECHANISM.md §4) ──
@@ -189,6 +195,11 @@ secret:
     OIDC_CLIENT_ID: ""
     OIDC_CLIENT_SECRET: ""
     SESSION_SECRET: ""
+    # Shared gateway<->broker key. REQUIRED to call a live broker in production: the gateway refuses
+    # without it, and the bundled n8n workflows serve only requests sealed + signed under it. Give
+    # your n8n the SAME value (plus NODE_FUNCTION_ALLOW_BUILTIN=crypto and
+    # N8N_BLOCK_ENV_ACCESS_IN_NODE=false) — see artifacts/n8n-blueprints/README.md.
+    BROKER_PSK: ""
     API_TOKENS: ""
     VAULT_KEY: ""
 

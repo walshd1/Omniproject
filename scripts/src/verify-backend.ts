@@ -33,6 +33,8 @@ import crypto from "node:crypto";
 import { REPO_ROOT } from "./lib/repo-root";
 import { evalTemplate, type TemplateContext } from "./lib/n8n-template";
 import { green, red, bold, dim } from "./lib/ansi";
+import { pskEnabled, sealPayload, openPayload } from "../../artifacts/api-server/src/lib/broker-psk";
+import { signBrokerRequest } from "../../artifacts/api-server/src/lib/broker-hmac";
 
 export interface ActionMapping {
   kind?: "http" | "n8nNode";
@@ -171,17 +173,32 @@ async function runWebhook(
   fetchImpl: typeof fetch,
   extra?: Record<string, unknown>,
 ): Promise<ActionResult> {
-  const r = await fetchImpl(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, payload, source: "verify-backend", origin: "omniproject", idempotencyKey: crypto.randomUUID(), ...extra }),
-  });
+  const envelope = { action, payload, source: "verify-backend", origin: "omniproject", idempotencyKey: crypto.randomUUID(), ...extra };
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  let body = JSON.stringify(envelope);
+  // A generated workflow serves ONLY requests sealed and signed under BROKER_PSK (audit WEBHOOK-1), so
+  // with the key in this tool's environment it speaks the gateway's wire format — same seal, same
+  // signature (static broker key: this tool has no user session). Without the key it sends plaintext,
+  // which only an n8n host running OMNI_BROKER_ALLOW_UNSIGNED=true (a local dev rig) will accept.
+  const sealed = pskEnabled();
+  if (sealed) {
+    body = JSON.stringify({ v: 2, enc: sealPayload(JSON.stringify({ ...envelope, auth: null })) });
+    const sig = signBrokerRequest({ action, source: envelope.source, idempotencyKey: envelope.idempotencyKey, origin: envelope.origin, body });
+    Object.assign(headers, { "X-OmniProject-Enc": "p2", "X-Omni-Sig": sig.sig, "X-Omni-Ts": String(sig.ts), "X-Omni-Nonce": sig.nonce });
+  }
+  const r = await fetchImpl(webhookUrl, { method: "POST", headers, body });
   const text = await r.text();
   let parsed: unknown = null;
   try {
     parsed = text ? JSON.parse(text) : null;
   } catch {
     parsed = text;
+  }
+  // A sealed request gets a sealed reply: open it so the checks see the plain { success, data } envelope.
+  const enc = sealed && parsed && typeof parsed === "object" ? (parsed as { enc?: unknown }).enc : undefined;
+  if (typeof enc === "string") {
+    const opened = openPayload(enc);
+    try { parsed = opened ? JSON.parse(opened) : null; } catch { parsed = null; }
   }
   return { status: r.status, body: parsed };
 }
@@ -258,7 +275,11 @@ export async function runVerification(m: BackendManifest, opts: VerifyOptions): 
       const v = await act("get_capabilities", {}, { verify: true });
       const data = unwrap(mode, v.body) as Record<string, unknown> | null;
       const ok = v.status >= 200 && v.status < 300 && !!data && data["verified"] === true && data["backend"] === m.id;
-      checks.push({ name: "verify handshake ({ verify: true } ACK)", ok, detail: ok ? undefined : `status ${v.status}, backend ${String(data?.["backend"])}` });
+      // 401 is the workflow's gateway-authentication gate, not a contract failure: say what it wants.
+      const unauth = v.status === 401
+        ? ` — the workflow refused the request as unauthenticated${typeof (v.body as { message?: unknown } | null)?.message === "string" ? ` (${(v.body as { message: string }).message})` : ""}. Run this tool with the same BROKER_PSK the n8n host has`
+        : "";
+      checks.push({ name: "verify handshake ({ verify: true } ACK)", ok, detail: ok ? undefined : `status ${v.status}, backend ${String(data?.["backend"])}${unauth}` });
       if (!ok) return outcome;
     } catch (err) {
       checks.push({ name: "verify handshake ({ verify: true } ACK)", ok: false, detail: String(err) });

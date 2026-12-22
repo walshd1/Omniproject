@@ -100,10 +100,12 @@ The broker hop carries project data, so encrypt it in transit:
    (Istio/Linkerd auto-mTLS). This keeps certificate *lifecycle* (issuance,
    rotation) out of the app — deliberately not done in-process to avoid the
    dependency + cert-management surface.
-3. **PSK app-layer encryption (`BROKER_PSK`) — a fallback _below_ TLS, opt-in.**
-   When you genuinely cannot run TLS on the hop but still must keep a packet
-   capture from seeing the bearer token in cleartext, set `BROKER_PSK` to a shared
-   high-entropy key. The gateway then AES-256-GCM-encrypts the **entire** request
+3. **The shared broker key (`BROKER_PSK`) — required outside dev mode; _below_ TLS, not instead of it.**
+   The gateway refuses to call a live broker without it (`broker/key-guard.ts`), and the bundled n8n
+   workflows serve only requests sealed and signed under it — that is the hop's authentication. As
+   transport protection it is the weaker layer: it keeps a packet capture from seeing the bearer
+   token in cleartext where you genuinely cannot run TLS. Set `BROKER_PSK` to a shared
+   high-entropy key (same value on the broker). The gateway then AES-256-GCM-encrypts the **entire** request
    envelope — action, payload **and the forwarded Authorization token** — and
    sends only opaque ciphertext + an `X-OmniProject-Enc` marker; the broker
    decrypts, dispatches, and re-encrypts its reply (the reference sidecar

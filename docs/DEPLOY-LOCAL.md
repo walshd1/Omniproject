@@ -54,7 +54,7 @@ echo "127.0.0.1 app.local n8n.local authentik.local ollama.local traefik.local" 
 ## 3. Secrets (`.env`)
 
 Copy `.env.example` → `.env` and fill the **required** values for the standalone
-stack (`SESSION_SECRET`, `OIDC_CLIENT_SECRET`, `AUTHENTIK_PG_PASSWORD`,
+stack (`SESSION_SECRET`, `BROKER_PSK`, `OIDC_CLIENT_SECRET`, `AUTHENTIK_PG_PASSWORD`,
 `AUTHENTIK_SECRET_KEY`, `TRAEFIK_DASHBOARD_AUTH`). Compose **fails fast** if any
 is missing — it will not boot with placeholder defaults.
 

@@ -27,9 +27,57 @@ Verify** probes your live n8n per action and shows a green/red checklist.
   `POST /api/setup/generate-workflow` (`artifacts/api-server/src/routes/setup.ts`).
 - Pre-generated examples are in [`generated/`](./generated/) — one per backend
   listed there, regenerated from the live generator + current vendor JSON by
-  `pnpm --filter @workspace/scripts run gen-n8n-blueprints`. CI fails if they
-  drift from what the generator currently produces (see that script's header
-  for the guard).
+  `pnpm --filter @workspace/scripts run gen-workflow-blueprints` (which also
+  re-applies the gateway-authentication nodes to the two hand-maintained
+  workflows in this folder). CI fails if any of them drift from what the
+  generator currently produces.
+
+## Gateway authentication (every workflow here)
+
+A webhook URL is not a credential — it shows up in compose files, the n8n editor, logs and
+browser devtools. So every workflow in this folder, generated or hand-maintained, starts with the
+same three nodes and serves **only** requests the gateway sealed and signed:
+
+```
+Webhook → Gateway auth → Authentic? ─ true ─→ (the workflow) → Seal reply → Respond
+                                    └ false → Reject (unauthenticated)  401
+```
+
+- **Gateway auth** (a Code node) opens the gateway's `p2.` AES-256-GCM envelope, then checks the
+  `X-Omni-Sig` signature (per-session key where the request carries a session binding), a 5-minute
+  freshness window and a one-time nonce. Anything else — plaintext, a wrong key, a tampered body, a
+  replay, a stale timestamp, a stripped signature — is answered `401` before any backend node runs.
+  The Configurator's `{ "verify": true }` probe is sealed but unsigned; it is accepted because it
+  reaches only the no-op verify branch.
+- **Seal reply** encrypts the workflow's answer under the same key, so the gateway knows the reply
+  came from a key holder.
+- The nodes are added by `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) and the
+  wire format is `docs/BROKER-HTTP-BINDING.md` §2a/§2b. A CI test fails if any shipped workflow can
+  reach a backend node without passing through them.
+
+**What the n8n host needs** (the bundled compose / k8s files set all three):
+
+| n8n environment variable | Why |
+| --- | --- |
+| `BROKER_PSK` | The shared key — the **same value** the gateway has. `openssl rand -hex 32`. |
+| `NODE_FUNCTION_ALLOW_BUILTIN=crypto` | Lets the Code node use Node's `crypto` module. |
+| `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` | Lets the Code node read `BROKER_PSK` (n8n 2.x blocks env access by default). |
+
+Missing any of them, the workflow refuses every request and the `401` message names the setting.
+For local experiments only, `OMNI_BROKER_ALLOW_UNSIGNED=true` on the n8n host accepts plaintext
+requests when no key is set — never set it on a reachable instance. If you rotate the gateway's
+broker key version, set `OMNI_BROKER_KEY_VERSION` on n8n to match (default `1`).
+
+Limits worth knowing:
+
+- The replay guard keeps recent nonces in the workflow's static data: per workflow, best-effort
+  across n8n workers in queue mode (a replay landing on another worker inside the freshness window
+  can be served once more). Writes also carry the gateway's idempotency key.
+- These workflows seal their reply but do not add the separate `X-Omni-Resp-Sig` header, so leave
+  `BROKER_REQUIRE_RESP_SIG` off on the gateway when n8n is the broker.
+- Upgrading: **re-import** the workflow after updating — an older copy has no gateway
+  authentication and reads the request body as plaintext, which a production gateway never sends.
+- `verify-backend --webhook` needs `BROKER_PSK` in its environment to probe an authenticated workflow.
 
 Generated workflows include a **verify short-circuit**: when the verifier sends
 `{ "verify": true }`, the workflow returns a no-op acknowledgement so probing
@@ -42,7 +90,8 @@ A production-shaped reference workflow that backs the core CRUD actions for
 
 ### What it does
 
-1. **Webhook** (`POST /webhook/omniproject`) receives the gateway's contract:
+1. **Webhook** (`POST /webhook/omniproject`) receives the gateway's request, and **Gateway auth**
+   (above) opens and verifies it. Downstream nodes then see the contract:
    ```jsonc
    {
      "action": "create_issue",
@@ -70,7 +119,8 @@ A production-shaped reference workflow that backs the core CRUD actions for
 
 1. In n8n: **Workflows → Import from File** → select this JSON.
 2. Set the n8n environment variables `PLANE_INSTANCE_URL` and
-   `OPENPROJECT_INSTANCE_URL` (e.g. `https://plane.example.com`).
+   `OPENPROJECT_INSTANCE_URL` (e.g. `https://plane.example.com`), plus the three
+   gateway-authentication variables in the table above.
 3. Adjust the HTTP node paths to match your backend API versions (the defaults
    are illustrative `/api/v1/...` routes).
 4. Activate the workflow and point the gateway at it via `BROKER_URL`

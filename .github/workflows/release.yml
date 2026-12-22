@@ -53,11 +53,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The tag name reaches every shell step as DATA (an env var), never spliced into script text.
       - name: Build the omni-shell image
-        run: docker build -t omni-shell:${{ github.ref_name }} .
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: docker build -t "omni-shell:$REF_NAME" .
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -65,16 +68,19 @@ jobs:
 
       - name: Tag & push to GHCR
         id: push
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # GHCR image paths must be lowercase; ${{ github.repository }} can carry uppercase.
-          image="ghcr.io/${{ github.repository }}"
+          # GHCR image paths must be lowercase; the repository name can carry uppercase.
+          image="ghcr.io/$REPOSITORY"
           image="${image,,}"
-          docker tag omni-shell:${{ github.ref_name }} "$image:${{ github.ref_name }}"
-          docker push "$image:${{ github.ref_name }}"
+          docker tag "omni-shell:$REF_NAME" "$image:$REF_NAME"
+          docker push "$image:$REF_NAME"
           # Capture the registry MANIFEST digest (sha256:…) the push produced — this, not the local
           # image .Id, is what `gh attestation verify` resolves a pulled image against.
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$image:${{ github.ref_name }}" | cut -d '@' -f2)"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$image:$REF_NAME" | cut -d '@' -f2)"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -91,14 +97,14 @@ jobs:
           upload-release-assets: false
 
       - name: Attest build provenance for the pushed image
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true # also store the attestation in GHCR as an OCI referrer
 
       - name: Attest the SBOM against the pushed image
-        uses: actions/attest-sbom@v4
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -112,6 +118,6 @@ jobs:
       # evidence rides on the image (above), so a locked/absent release never costs us an attestation.
       - name: Publish the GitHub Release notes (best-effort)
         continue-on-error: true
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           generate_release_notes: true

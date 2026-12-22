@@ -41,7 +41,12 @@ test("generateWorkflow builds the fixed scaffold plus a switch, per-action, and 
   assert.equal(wf.settings.executionOrder, "v1");
   assert.equal(wf.name, "OmniProject — Acme Tracker");
   assert.equal(wf.meta.templateId, "omniproject-acme");
-  assert.match(wf.meta.description, /Set env: ACME_URL, ACME_TOKEN\./);
+  // The backend's own env, plus what the gateway-authentication nodes need on the n8n host.
+  assert.match(wf.meta.description, /Set env: ACME_URL, ACME_TOKEN, BROKER_PSK, NODE_FUNCTION_ALLOW_BUILTIN=crypto\./);
+  assert.match(wf.meta.description, /only requests sealed and signed by the gateway/);
+  for (const name of ["Gateway auth", "Authentic?", "Reject (unauthenticated)", "Seal reply"]) {
+    assert.ok(nodeByName(wf, name), `expected a "${name}" node`);
+  }
 });
 
 test("node ids are unique and UUID-shaped", () => {
@@ -58,7 +63,9 @@ test("get_capabilities is auto-appended when a backend omits it, and gets a Capa
   const caps = nodeByName(wf, "Capabilities")!;
   assert.equal(caps.type, "n8n-nodes-base.code");
   // Capabilities routes straight to Respond, not through Normalize.
-  assert.deepEqual(wf.connections["Capabilities"], { main: [[{ node: "Respond", type: "main", index: 0 }]] });
+  // (Every reply passes through "Seal reply" on its way to Respond.)
+  assert.deepEqual(wf.connections["Capabilities"], { main: [[{ node: "Seal reply", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections["Seal reply"], { main: [[{ node: "Respond", type: "main", index: 0 }]] });
 });
 
 test("an HTTP action with no credential forwards the per-user Authorization header", () => {
@@ -180,12 +187,16 @@ test("the Route Action switch has one rule per action plus a fallback wired to U
 
 test("scaffold wiring: verify short-circuit, loop guard and terminal respond connections", () => {
   const wf = generateWorkflow(httpBackend());
-  assert.deepEqual(wf.connections["Webhook"], { main: [[{ node: "Verify probe?", type: "main", index: 0 }]] });
+  // The webhook feeds NOTHING but the authentication head; only an authentic request reaches the scaffold.
+  assert.deepEqual(wf.connections["Webhook"], { main: [[{ node: "Gateway auth", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections["Gateway auth"], { main: [[{ node: "Authentic?", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections["Authentic?"]!.main[0], [{ node: "Verify probe?", type: "main", index: 0 }]);
+  assert.deepEqual(wf.connections["Authentic?"]!.main[1], [{ node: "Reject (unauthenticated)", type: "main", index: 0 }]);
   // Verify probe? true→Verify ACK (out 0), false→Drop loop? (out 1).
   assert.deepEqual(wf.connections["Verify probe?"]!.main[0], [{ node: "Verify ACK", type: "main", index: 0 }]);
   assert.deepEqual(wf.connections["Verify probe?"]!.main[1], [{ node: "Drop loop?", type: "main", index: 0 }]);
-  assert.deepEqual(wf.connections["Verify ACK"], { main: [[{ node: "Respond", type: "main", index: 0 }]] });
-  assert.deepEqual(wf.connections["Drop (loop)"], { main: [[{ node: "Respond", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections["Verify ACK"], { main: [[{ node: "Seal reply", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections["Drop (loop)"], { main: [[{ node: "Seal reply", type: "main", index: 0 }]] });
 });
 
 test("titleFor turns a snake_case action into Title Case", () => {

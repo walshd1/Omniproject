@@ -30,6 +30,11 @@ data:
   OLLAMA_URL: "http://ollama:11434"           # only used when AI_PROVIDER=ollama
   GENERIC_TIMEZONE: "UTC"
   N8N_PORT: "5678"
+  # The shell is reached only through the Ingress controller (one hop): take the client IP / scheme /
+  # host from X-Forwarded-*. Without it every request appears to come from the controller and per-IP
+  # login throttling collapses into one shared bucket. Raise to the real hop count if a cloud load
+  # balancer sits in front of the controller; set "0" if you expose the Service directly.
+  TRUST_PROXY: "1"
   # ── Release provenance / promote-by-digest admission (docs/UPDATE-MECHANISM.md §4) ──
   # OFF by default. Set to "strict" to fail-closed: the init container below (and the app at boot) verify the
   # image's signed release manifest against RELEASE_PUBLIC_KEY and refuse to run an unattested/tampered build.
@@ -53,6 +58,7 @@ data:
 #
 #   kubectl -n omniproject create secret generic omniproject-secrets \
 #     --from-literal=SESSION_SECRET="$(openssl rand -hex 32)" \
+#     --from-literal=BROKER_PSK="$(openssl rand -hex 32)" \
 #     --from-literal=OIDC_ISSUER_URL=https://your-idp/... \
 #     --from-literal=OIDC_CLIENT_ID=... --from-literal=OIDC_CLIENT_SECRET=...
 #
@@ -69,6 +75,10 @@ stringData:
   OIDC_CLIENT_ID: ""              # REQUIRED
   OIDC_CLIENT_SECRET: ""          # REQUIRED
   SESSION_SECRET: ""              # REQUIRED — empty => gateway refuses to start
+  # Shared gateway<->broker key — REQUIRED: the gateway will not call a broker without it, and the n8n
+  # workflows serve only requests sealed + signed under it (so the webhook URL alone grants nothing).
+  # `openssl rand -hex 32`. The n8n Deployment below reads this same key.
+  BROKER_PSK: ""
   API_TOKENS: ""                  # read-only tokens for Power BI / exports (comma-separated)
   # AI provider API keys are NOT secrets here — they are entered in the admin UI and held
   # in the encrypted vault. Only the vault root secret is needed (else derived from
@@ -271,6 +281,18 @@ spec:
               value: sqlite
             - name: WEBHOOK_URL
               value: "https://n8n.your-domain.com/"  # REPLACE
+            # ── Gateway authentication (artifacts/n8n-blueprints/README.md) ──
+            # The OmniProject workflows open + verify the gateway's sealed, signed requests in a Code
+            # node: they need the shared key, Node's crypto module, and (n8n 2.x) leave to read env vars.
+            - name: BROKER_PSK
+              valueFrom:
+                secretKeyRef:
+                  name: omniproject-secrets
+                  key: BROKER_PSK
+            - name: NODE_FUNCTION_ALLOW_BUILTIN
+              value: crypto
+            - name: N8N_BLOCK_ENV_ACCESS_IN_NODE
+              value: "false"
           startupProbe:
             httpGet:
               path: /healthz

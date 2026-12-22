@@ -108,6 +108,10 @@ const NAMING_ALLOW = [
   `${GATEWAY_SRC}/broker/index.ts`,
   `${GATEWAY_SRC}/lib/broker-url.ts`,
   `${CATALOGUE_SRC}/workflow-generator.ts`,
+  // The other half of that build tool: the gateway-authentication nodes the generator puts on every
+  // reference-broker workflow. It emits that broker's own node types, so it is as vendor-specific as
+  // the generator itself — and it is imported only by the generator and the blueprint script.
+  `${CATALOGUE_SRC}/n8n-gateway-auth.ts`,
   `${CATALOGUE_SRC}/broker-catalogue.ts`,
   `${CATALOGUE_SRC}/backend-catalogue.ts`,
   `${CATALOGUE_SRC}/index.ts`, // barrel re-export of the generator above, same reasoning

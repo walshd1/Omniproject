@@ -7,6 +7,8 @@ import http from "node:http";
 import { evalTemplate, stubContext } from "./lib/n8n-template";
 import { runVerification, writeEvidence, flipVerification, extractId, findCollection, type BackendManifest } from "./verify-backend";
 import { REPO_ROOT } from "./lib/repo-root";
+import { openPayload, sealPayload } from "../../artifacts/api-server/src/lib/broker-psk";
+import { verifyBrokerRequest } from "../../artifacts/api-server/src/lib/broker-hmac";
 
 const BACKENDS_DIR = path.join(REPO_ROOT, "lib/backend-catalogue/vendors/backends");
 const load = (id: string): BackendManifest => JSON.parse(fs.readFileSync(path.join(BACKENDS_DIR, `${id}.json`), "utf8")) as BackendManifest;
@@ -222,5 +224,72 @@ test("flipVerification rewrites only the verification field, byte-targeted", () 
     assert.equal(after.replace('"verification": "verified"', '"verification": "catalogued"'), original);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── Audit WEBHOOK-1: a generated workflow only serves sealed, signed requests ──
+/** A mock of the generated workflow WITH its gateway-authentication head: opens the seal, verifies the
+ *  signature with the gateway's own verifier, and seals its reply. Anything else is a 401. */
+function mockAuthenticatedWebhook(backendId: string): Promise<{ server: http.Server; port: number; plaintextSeen: number; actions: string[] }> {
+  const state = { plaintextSeen: 0, actions: [] as string[] };
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString()));
+    req.on("end", () => {
+      const wire = JSON.parse(raw) as { enc?: string; action?: string };
+      const refuse = (message: string): void => { res.writeHead(401, { "Content-Type": "application/json" }); res.end(JSON.stringify({ success: false, message })); };
+      if (typeof wire.enc !== "string") { state.plaintextSeen++; return refuse("gateway authentication failed: request is not sealed"); }
+      const opened = openPayload(wire.enc);
+      if (!opened) return refuse("gateway authentication failed: seal did not open");
+      const body = JSON.parse(opened) as { action: string; source: string; origin: string; idempotencyKey: string; verify?: boolean };
+      if (!body.verify) {
+        const verdict = verifyBrokerRequest({
+          ts: Number(req.headers["x-omni-ts"]), nonce: String(req.headers["x-omni-nonce"] ?? ""), sig: String(req.headers["x-omni-sig"] ?? ""),
+          req: { action: body.action, source: body.source, idempotencyKey: body.idempotencyKey, origin: body.origin, body: raw },
+        });
+        if (verdict !== "ok") return refuse(`gateway authentication failed: ${verdict}`);
+      }
+      state.actions.push(body.action);
+      const data = body.verify ? { action: body.action, verified: true, backend: backendId, capabilities: {} }
+        : body.action === "list_projects" ? [{ gid: "120", name: "Roadmap" }] : [];
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ v: 2, enc: sealPayload(JSON.stringify({ success: true, data, message: "ok" })) }));
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, port: (server.address() as { port: number }).port })));
+  });
+}
+
+test("webhook mode with BROKER_PSK: the tool seals and signs like the gateway, and opens the sealed reply", async () => {
+  const prev = process.env["BROKER_PSK"];
+  process.env["BROKER_PSK"] = "verify-backend-test-shared-key";
+  const mock = await mockAuthenticatedWebhook("asana");
+  try {
+    const outcome = await runVerification(load("asana"), { webhookUrl: `http://127.0.0.1:${mock.port}/webhook/omni-asana` });
+    assert.equal(outcome.passed, true, JSON.stringify(outcome.checks));
+    assert.equal(mock.plaintextSeen, 0, "nothing was sent in the clear");
+    assert.deepEqual(mock.actions.slice(0, 2), ["get_capabilities", "list_projects"]);
+  } finally {
+    if (prev === undefined) delete process.env["BROKER_PSK"]; else process.env["BROKER_PSK"] = prev;
+    mock.server.close();
+  }
+});
+
+test("webhook mode WITHOUT the key against a gated workflow: fails the handshake and says to supply BROKER_PSK", async () => {
+  const prev = process.env["BROKER_PSK"];
+  delete process.env["BROKER_PSK"];
+  const mock = await mockAuthenticatedWebhook("asana");
+  try {
+    const outcome = await runVerification(load("asana"), { webhookUrl: `http://127.0.0.1:${mock.port}/x` });
+    assert.equal(outcome.passed, false);
+    const handshake = outcome.checks.find((c) => c.name.startsWith("verify handshake"))!;
+    assert.equal(handshake.ok, false);
+    assert.match(handshake.detail!, /status 401/);
+    assert.match(handshake.detail!, /BROKER_PSK/);
+    assert.deepEqual(mock.actions, [], "the workflow served nothing");
+  } finally {
+    if (prev !== undefined) process.env["BROKER_PSK"] = prev;
+    mock.server.close();
   }
 });
