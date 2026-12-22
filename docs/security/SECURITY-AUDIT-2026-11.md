@@ -122,13 +122,19 @@ with recommended patches. (H1, which needed a design decision, was fixed in a fo
 - **Regression tests:** `__tests__/enrolment-reauth-routes.test.ts` (the hijack, end to end, in real
   non-demo auth), `lib/webauthn-registration.test.ts`, `lib/step-up.test.ts`.
 
-### EGRESS-2 — `guardedLookup` TOCTOU on the hardened broker keep-alive path · **Medium** · patch proposed
+### EGRESS-2 — `guardedLookup` TOCTOU on the hardened broker keep-alive path · **Medium** · **FIXED (2026-12)**
 - **Where:** `artifacts/api-server/src/lib/egress.ts` `guardedLookup` (wired in `broker-transport.ts`).
-- It enforces only the link-local/metadata floor at connect time, not `EGRESS_BLOCK_PRIVATE`/allowlist/
-  residency (those run once, pre-flight, against the resolved address — but the pooled Agent re-resolves
-  at connect). A rebinding DNS broker host (public at check, RFC1918 at connect) reaches internal
-  services on the `brokerFetch` path even with `EGRESS_BLOCK_PRIVATE` on. **Patch:** pass the
-  private-range predicate into `guardedLookup` when the flag is set.
+- It enforced only the link-local/metadata floor at connect time, not `EGRESS_BLOCK_PRIVATE` (that ran
+  once, pre-flight, against the resolved address — but the pooled Agent re-resolves at connect). A
+  rebinding DNS broker host (public at check, RFC1918 at connect) reached internal services on the
+  `brokerFetch` path even with `EGRESS_BLOCK_PRIVATE` on.
+- **Fix:** `guardedLookup` now re-applies the private / loopback / ULA / CGNAT block at connect time
+  when the flag is set, with the same `EGRESS_ALLOWLIST` per-host escape hatch as the pre-flight check.
+  A mixed public+private answer is refused whole, and an empty answer fails closed. The allowlist and
+  residency rules are host-based and the hostname cannot change between check and connect, so they are
+  not repeated. Default deployments (flag off) are unchanged.
+- **Regression tests:** `lib/egress.test.ts` ("EGRESS-2: …"), including the public-then-private
+  rebinding sequence; they fail against the pre-fix code.
 
 ### WEBHOOK-1 — Generated n8n workflows have no webhook authentication · **High (architectural)** · patch proposed
 - **Where:** `lib/backend-catalogue/src/workflow-generator.ts` + `artifacts/n8n-blueprints/omniproject-core-sync.json`.

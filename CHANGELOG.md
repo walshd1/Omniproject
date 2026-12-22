@@ -117,6 +117,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Security
 
+- **`EGRESS_BLOCK_PRIVATE` now holds at connect time on the broker path (audit EGRESS-2, Medium).**
+  The pooled broker connection re-resolves DNS when it connects, and that connect-time check enforced
+  only the link-local/metadata floor — so a broker hostname that resolved publicly at pre-flight and to
+  an internal address at connect (DNS rebinding) could reach private services despite the flag.
+  The connect-time resolver now applies the same private / loopback block, with the same
+  `EGRESS_ALLOWLIST` escape hatch. No change when the flag is off.
+
 - **Second-factor enrolment can no longer be self-minted from a held session (audit H1, High).**
   Enrolling a passkey or a TOTP authenticator now requires a **fresh proof of identity** — the login
   itself, a step-up, or (in-app accounts) a password re-check via the new `POST /auth/local/reauth` —
