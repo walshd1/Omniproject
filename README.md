@@ -278,7 +278,9 @@ can widen it further):
   **admin** (technical config). An admin-only, audited **role-mapping editor** maps
   IdP groups to roles at runtime. See [docs/ops/ROLES.md](docs/ops/ROLES.md).
 - **AI assist.** Connect a local model (Ollama) or a public model (OpenRouter / OpenAI / Anthropic). See [Your AI, your key, no credit meter](#your-ai-your-key-no-credit-meter).
-- **SSO.** Env-gated OIDC against any provider; demo mode when unconfigured.
+- **SSO & strong auth.** Env-gated **OIDC, SAML 2.0, generic OAuth 2.0, magic-link and native local users**, with **passkey / TOTP step-up re-authentication** gating privileged actions; demo mode when unconfigured. Every auth primitive is backed by a peer-reviewed library (nothing hand-rolled) — provenance mapped in [docs/AUTH-PROVENANCE.md](docs/AUTH-PROVENANCE.md).
+- **Signed, verifiable releases.** Every tagged release publishes the `omni-shell` image to GHCR with **SLSA build-provenance and a CycloneDX SBOM as keyless (Sigstore) attestations bound to the image digest** — so a consumer can verify the exact image they pulled with `gh attestation verify oci://ghcr.io/<owner>/<repo>:<tag> --owner <owner>`. See [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md) · [docs/RELEASE.md](docs/RELEASE.md).
+- **Live backend certification.** `verify-backend` drives a backend's **catalogued** action templates — the exact strings the generated n8n workflow embeds — through a real **read + write round trip**, so a `verified` connector is *earned* against a live instance, not declared. See [docs/VERIFY-BACKENDS.md](docs/VERIFY-BACKENDS.md).
 - **Keyboard-driven.** `Cmd+K` palette and `g d/p/r/s/e` navigation.
 
 ### Your AI, your key, no credit meter
@@ -414,12 +416,24 @@ untyped rows. It runs fail-soft, once, before anything is cached or derived. Rep
 tallied and surfaced (a `Data repaired` badge + `X-OmniProject-Data-Repaired` header),
 so a flaky backend degrades visibly rather than corrupting a roll-up in silence.
 
-**Hardened by default:** OIDC with full ID-token (JWKS) signature verification;
-signed httpOnly session cookies with a **production fail-fast** if the session
-secret is unset/default; **SSRF-guarded** admin-set outbound URLs; baseline
-security headers; TLS gateway↔n8n in production; secret redaction in logs (and on
-the settings read endpoint); rate limiting; and a supply chain with a dependency
-release-age delay.
+**Hardened by default:** OIDC/SAML/OAuth2 with full ID-token (JWKS) signature
+verification and **passkey / TOTP step-up re-auth** for privileged actions; signed
+httpOnly session cookies with a **production fail-fast** if the session secret is
+unset/default (or a known committed placeholder); **SSRF-guarded** admin-set
+outbound URLs (private / loopback / link-local / cloud-metadata / NAT64 ranges all
+blocked, on the DNS-resolved address too); a **dual-control** gate so the untrusted
+plaintext config-restore path can't re-point the broker or IdP without a signed-off
+Settings change; baseline security headers; TLS gateway↔n8n in production; secret
+redaction in logs (and on the settings read endpoint); rate limiting; and a
+supply chain with a dependency release-age delay.
+
+**Proven in CI, not just asserted.** Beyond the test suites, every PR runs a
+**fail-closed `dependency-scan`** (blocks on any HIGH/CRITICAL advisory affecting an
+*installed* version), **CodeQL** + a **semgrep taint-scan**, a **Trivy** image-CVE
+scan, a `no-unsafe-json-parse` allowlist gate, and a codegen-drift `guards` gate —
+and releases ship with the signed SLSA provenance + SBOM attestations above. The
+supply-chain controls and the release gate are documented in
+[docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 It's covered by **8,000+ automated tests** (~4,700 gateway + ~4,200 SPA; these
 counts grow with nearly every merge, so see [docs/TESTING.md](docs/TESTING.md) for
@@ -689,6 +703,9 @@ purpose in **[docs/DOCUMENTATION-INDEX.md](docs/DOCUMENTATION-INDEX.md)**.
 - **[docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md)**: putting omni-shell behind
   your existing Traefik / Caddy / nginx on a public URL.
 - **[docs/TESTING.md](docs/TESTING.md)**: the test pillars and the CI coverage gates.
+- **[docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md)** · **[docs/RELEASE.md](docs/RELEASE.md)**: the supply-chain controls (CycloneDX SBOM, dependency-advisory + Trivy image CVE scans, release-age delay) and the signed-release gate — SLSA build-provenance + SBOM attestations on the GHCR image, with `backfill-attest` for re-attesting a shipped digest.
+- **[docs/AUTH-PROVENANCE.md](docs/AUTH-PROVENANCE.md)**: every authentication/crypto primitive (OIDC, SAML, OAuth2, JWS, AES-GCM sealing, step-up) mapped to its peer-reviewed backing library — nothing hand-rolled.
+- **[docs/VERIFY-BACKENDS.md](docs/VERIFY-BACKENDS.md)**: certifying a catalogued backend against a live instance via a real read + write round trip (`verify-backend`).
 - **[docs/EXPLORATION.md](docs/EXPLORATION.md)** *(Beta)*. Exploration mode:
   snapshots → trends, What-If sandbox, and cross-system dependency links by hash.
 - **[docs/TIME-TRAVEL.md](docs/TIME-TRAVEL.md)** *(Experimental)*. Opt-in,
@@ -704,7 +721,10 @@ purpose in **[docs/DOCUMENTATION-INDEX.md](docs/DOCUMENTATION-INDEX.md)**.
   **[docs/archive/reviews/BUNDLED-BACKENDS-STRESS.md](docs/archive/reviews/BUNDLED-BACKENDS-STRESS.md)** (every
   bundled backend/broker definition stress-tested), and
   **[docs/archive/reviews/SECURITY-AUDIT-2026-07.md](docs/archive/reviews/SECURITY-AUDIT-2026-07.md)** (re-audit of
-  the newest surfaces).
+  the newest surfaces), and
+  **[docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)** (adversarial
+  review that hardened the auth-fallback, SSRF IP-range and config-restore paths, and cleared the
+  CodeQL code-scanning backlog).
 - **[docs/archive/reviews/I18N-COVERAGE.md](docs/archive/reviews/I18N-COVERAGE.md)**: the localisation coverage
   audit for the i18n dictionary (en/fr/de/es).
 - **[artifacts/n8n-blueprints/](artifacts/n8n-blueprints/)**: the importable
