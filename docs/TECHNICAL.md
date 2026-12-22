@@ -341,8 +341,32 @@ schemas live in `lib/api-client-react` / `lib/api-zod` (do not hand-edit).
 - **Transport:** terminate TLS at the ingress/proxy; the gateway honours
   `X-Forwarded-*` (`trust proxy`). The gateway↔broker hop must be TLS (user token
   in body).
+- **Strong re-auth (step-up):** privileged actions require a fresh
+  re-authentication — passkey/TOTP, or a provider round-trip (OIDC `prompt=login` +
+  `auth_time`, SAML `ForceAuthn`, OAuth2 `prompt=login`), each bound to the same
+  `sub`. The gateway never self-stamps step-up for a real auth method. Every
+  auth/crypto primitive is backed by a peer-reviewed library (OIDC/OAuth2 via
+  `openid-client`, JWS via `jose`, SAML via `@node-saml/node-saml`, sealing via
+  Node AES-256-GCM) — provenance table in [AUTH-PROVENANCE.md](AUTH-PROVENANCE.md).
+- **Session-secret boot guard:** a deployment that shows production signals (a real
+  IdP, a licence, a public `PUBLIC_URL`) refuses to boot with an unset, default, or
+  known-committed-placeholder `SESSION_SECRET`, regardless of `NODE_ENV`.
+- **Outbound SSRF guard:** admin-set URLs (broker, webhooks, capability egress) are
+  validated against private / loopback / link-local / unspecified / cloud-metadata
+  (`169.254.169.254`) / NAT64 (`64:ff9b::/96`) ranges — on the **DNS-resolved**
+  address too, and including IPv4-mapped IPv6 forms — so a hostname that resolves
+  into a blocked range is refused, not just a literal IP.
+- **Dual-control config restore:** the untrusted plaintext `POST /setup/restore`
+  path cannot apply security-relevant settings (broker URL, backend routing, OIDC
+  endpoints); those require the signed-off Settings path. Trusted callers
+  (rollback, sealed/authenticated restores) are unaffected.
 - **Supply chain:** `pnpm-workspace.yaml` enforces a `minimumReleaseAge` of 1
-  day on dependencies; CSV/XLSX export is implemented dependency-free.
+  day on dependencies; CSV/XLSX export is implemented dependency-free. Every PR runs
+  a **fail-closed `dependency-scan`** (blocks on any HIGH/CRITICAL advisory affecting
+  an installed version — never silently passes on a transport/parse error), **CodeQL**,
+  a **semgrep taint-scan**, a **Trivy** image-CVE scan, a `no-unsafe-json-parse`
+  allowlist gate, and a codegen-drift `guards` gate. See
+  [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md).
 
 ---
 
@@ -379,6 +403,20 @@ Canonical definitions are in `openapi.yaml`. Summary:
 - **Contract test:** `scripts/src/verify-broker-contract.ts` mocks n8n and
   asserts the full contract (auth gate, idempotency/origin/userContext headers,
   data shapes, AI status, exports). Run via `verify-broker` (see README).
+- **Signed, attested releases:** on a version tag, `.github/workflows/release.yml`
+  builds the `omni-shell` image, pushes it to GHCR, and records **SLSA
+  build-provenance + a CycloneDX SBOM** as **keyless (Sigstore/GitHub-OIDC)
+  attestations bound to the pushed image digest** — stored as OCI referrers on the
+  image, not as release assets (so an immutable release never blocks the run). A
+  consumer verifies the exact image they pulled:
+  `gh attestation verify oci://ghcr.io/<owner>/<repo>:<tag> --owner <owner>`.
+  `.github/workflows/backfill-attest.yml` re-attests an already-published digest
+  in place (no rebuild). The cut-a-release checklist is [RELEASE.md](RELEASE.md);
+  the full control set is [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md).
+- **Live backend certification:** `verify-backend` (`scripts/src/verify-backend.ts`)
+  drives a catalogued backend's EXACT action templates through a live read (+ opt-in
+  write) round trip, so a `verified` catalogue entry is earned, not declared. See
+  [VERIFY-BACKENDS.md](VERIFY-BACKENDS.md).
 
 ---
 
