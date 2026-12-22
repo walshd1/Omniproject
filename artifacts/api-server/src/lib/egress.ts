@@ -154,28 +154,46 @@ function pinnedLookup(addresses: ResolvedAddr[]) {
 
 /**
  * A `dns.lookup`-shaped resolver that VALIDATES every address before returning it, refusing (via an
- * error callback) any link-local/metadata target so the socket never connects to one. Unlike
- * `pinnedLookup` (which replays already-validated addresses for a single safeFetch call), this
- * resolves and checks AT CONNECT TIME — so it can guard a PERSISTENT dispatcher (e.g. the broker
- * keep-alive Agent) without a per-call dispatcher, closing the DNS-rebinding TOCTOU while keeping the
- * pooled connection + mTLS. It enforces only the link-local/metadata floor (not the host allowlist /
- * residency, which the caller's `assertEgressAllowed` still applies against the fixed URL host).
+ * error callback) any disallowed target so the socket never connects to one. Unlike `pinnedLookup`
+ * (which replays already-validated addresses for a single safeFetch call), this resolves and checks
+ * AT CONNECT TIME — so it can guard a PERSISTENT dispatcher (e.g. the broker keep-alive Agent) without
+ * a per-call dispatcher, closing the DNS-rebinding TOCTOU while keeping the pooled connection + mTLS.
+ *
+ * It enforces every ADDRESS-dependent rule the pre-flight check does, because the address is exactly
+ * what can change between that check and the connect:
+ *   - the link-local/metadata floor, always;
+ *   - under `EGRESS_BLOCK_PRIVATE`, the RFC1918 / loopback / ULA / CGNAT block — with the same
+ *     `EGRESS_ALLOWLIST` escape hatch for a deliberately-internal host (audit EGRESS-2: without this a
+ *     broker name that was public at pre-flight and private at connect reached internal services).
+ * The HOST-dependent rules (allowlist membership, residency) are not repeated here: the hostname is
+ * fixed between the caller's `assertEgressAllowed` and this connect, so they cannot be rebound.
  */
 export function guardedLookup(hostname: string, options: unknown, callback?: LookupCallback): void {
   const cb = (typeof options === "function" ? options : callback) as LookupCallback;
   const all = typeof options === "object" && options !== null && (options as { all?: boolean }).all === true;
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // Read per connect (not captured at Agent creation) so a config change applies to new sockets at once.
+  const blockPrivate = envFlag("EGRESS_BLOCK_PRIVATE")
+    && !parseCsvEnv("EGRESS_ALLOWLIST").some((h) => h.toLowerCase() === host);
   const deliver = (addrs: ResolvedAddr[]): void => {
     const blocked = addrs.find((a) => isBlockedIp(a.address, a.family));
     if (blocked) { cb(new EgressError(`egress to ${host} resolves to ${blocked.address}, which is blocked (link-local/metadata range)`), []); return; }
+    // ANY private answer refuses the whole set — a mixed public+private reply is the rebinding shape,
+    // and the connector may pick either address.
+    const priv = blockPrivate ? addrs.find((a) => isPrivateOrLoopbackIp(a.address, a.family)) : undefined;
+    if (priv) { cb(new EgressError(`egress to ${host} resolves to ${priv.address}, which is blocked (private/loopback; EGRESS_BLOCK_PRIVATE)`), []); return; }
     if (all) cb(null, addrs.map((a) => ({ address: a.address, family: a.family })));
     else cb(null, addrs[0]!.address, addrs[0]!.family);
   };
   const lit = net.isIP(host);
   if (lit !== 0) { deliver([{ address: host, family: lit }]); return; }
   if (isBlockedHostLiteral(host)) { cb(new EgressError(`egress to ${host} is blocked (link-local/metadata host)`), []); return; }
-  dns.lookup(host, { all: true, verbatim: true })
-    .then((addrs) => deliver(addrs as ResolvedAddr[]))
+  effectiveLookup(undefined)(host, { all: true, verbatim: true })
+    .then((addrs) => {
+      // An empty answer can't be connected to and can't be vouched for: fail closed, not `addrs[0]!`.
+      if (addrs.length === 0) { cb(new EgressError(`egress to ${host} could not be resolved: no addresses`), []); return; }
+      deliver(addrs);
+    })
     .catch((err) => cb(new EgressError(`egress to ${host} could not be resolved: ${err instanceof Error ? err.message : String(err)}`), []));
 }
 

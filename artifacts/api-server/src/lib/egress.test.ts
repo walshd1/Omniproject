@@ -1,9 +1,9 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { assertEgressAllowed, safeFetch, guardedLookup, __setEgressTransportForTest, EgressError, type LookupFn } from "./egress";
+import { assertEgressAllowed, safeFetch, guardedLookup, __setEgressTransportForTest, __setEgressLookupForTest, EgressError, type LookupFn } from "./egress";
 import { DataResidencyError } from "./data-residency";
 
-afterEach(() => { delete process.env["EGRESS_ALLOWLIST"]; delete process.env["DATA_RESIDENCY_POLICY"]; delete process.env["EGRESS_BLOCK_PRIVATE"]; __setEgressTransportForTest(null); });
+afterEach(() => { delete process.env["EGRESS_ALLOWLIST"]; delete process.env["DATA_RESIDENCY_POLICY"]; delete process.env["EGRESS_BLOCK_PRIVATE"]; __setEgressTransportForTest(null); __setEgressLookupForTest(null); });
 
 /** A deterministic fake `dns.lookup` — every test that touches a plain (non-IP-literal)
  *  hostname must supply one, so nothing here depends on real network/DNS availability. */
@@ -241,4 +241,91 @@ test("guardedLookup resolves a normal name and returns validated addresses (loca
   const r = await callGuarded("localhost", true);
   assert.equal(r.err, null);
   assert.ok(Array.isArray(r.address) && (r.address as unknown[]).length > 0, "localhost should resolve to ≥1 vetted address");
+});
+
+// ── EGRESS-2: the hardened (EGRESS_BLOCK_PRIVATE) posture must hold AT CONNECT TIME too ──
+/** A resolver whose answer changes between calls — the DNS-rebinding shape. */
+function rebinding(...answers: { address: string; family: number }[][]): LookupFn {
+  let i = 0;
+  return async () => answers[Math.min(i++, answers.length - 1)]!;
+}
+
+test("EGRESS-2: a broker name that is public at pre-flight and private at connect is refused at connect", async () => {
+  process.env["EGRESS_BLOCK_PRIVATE"] = "1";
+  const PUBLIC = [{ address: "93.184.216.34", family: 4 }];
+  const INTERNAL = [{ address: "10.0.0.5", family: 4 }];
+  __setEgressLookupForTest(rebinding(PUBLIC, INTERNAL));
+
+  // 1. Pre-flight sees the public answer and passes — exactly as before the fix.
+  await assert.doesNotReject(assertEgressAllowed("https://broker.rebind.example/webhook"));
+  // 2. The pooled Agent re-resolves at connect and now gets the internal address: refused, no socket.
+  const r = await callGuarded("broker.rebind.example", true);
+  assert.ok(r.err instanceof EgressError, "the rebound private address must be refused at connect time");
+  assert.match(r.err.message, /10\.0\.0\.5.*EGRESS_BLOCK_PRIVATE/);
+  assert.deepEqual(r.address, []);
+});
+
+test("EGRESS-2: every private family is refused at connect under the flag (v4, loopback, ULA, CGNAT, literal)", async () => {
+  process.env["EGRESS_BLOCK_PRIVATE"] = "1";
+  for (const a of [
+    { address: "192.168.1.10", family: 4 }, { address: "172.16.0.9", family: 4 }, { address: "127.0.0.1", family: 4 },
+    { address: "100.64.0.1", family: 4 }, { address: "fd12:3456::1", family: 6 }, { address: "::1", family: 6 },
+  ]) {
+    __setEgressLookupForTest(async () => [a]);
+    const r = await callGuarded("svc.example", false);
+    assert.ok(r.err instanceof EgressError, `${a.address} should be refused`);
+  }
+  // An IP-literal target takes the same check without touching DNS.
+  assert.ok((await callGuarded("10.1.2.3", false)).err instanceof EgressError);
+  assert.ok((await callGuarded("[::1]", false)).err instanceof EgressError);
+});
+
+test("EGRESS-2: a mixed public+private answer is refused whole (the connector may pick either)", async () => {
+  process.env["EGRESS_BLOCK_PRIVATE"] = "1";
+  __setEgressLookupForTest(async () => [{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.5", family: 4 }]);
+  const r = await callGuarded("mixed.example", true);
+  assert.ok(r.err instanceof EgressError);
+  assert.deepEqual(r.address, []);
+});
+
+test("EGRESS-2: a public answer still connects under the flag, in both callback forms", async () => {
+  process.env["EGRESS_BLOCK_PRIVATE"] = "1";
+  __setEgressLookupForTest(async () => [{ address: "93.184.216.34", family: 4 }]);
+  const single = await callGuarded("api.example.com", false);
+  assert.equal(single.err, null);
+  assert.equal(single.address, "93.184.216.34");
+  assert.equal(single.family, 4);
+  assert.deepEqual((await callGuarded("api.example.com", true)).address, [{ address: "93.184.216.34", family: 4 }]);
+});
+
+test("EGRESS-2: EGRESS_ALLOWLIST is the escape hatch at connect time too (a deliberately-internal broker)", async () => {
+  process.env["EGRESS_BLOCK_PRIVATE"] = "1";
+  process.env["EGRESS_ALLOWLIST"] = "n8n.internal, Other.Example";
+  __setEgressLookupForTest(async () => [{ address: "10.0.0.5", family: 4 }]);
+  assert.equal((await callGuarded("n8n.internal", false)).err, null, "an allowlisted internal host keeps working");
+  assert.equal((await callGuarded("OTHER.example", false)).err, null, "allowlist match is case-insensitive");
+  assert.ok((await callGuarded("not-listed.internal", false)).err instanceof EgressError, "the hatch is per-host, not global");
+  // The escape hatch never lifts the metadata floor.
+  __setEgressLookupForTest(async () => [{ address: "169.254.169.254", family: 4 }]);
+  const meta = await callGuarded("n8n.internal", false);
+  assert.ok(meta.err instanceof EgressError);
+  assert.match(meta.err.message, /link-local\/metadata/);
+});
+
+test("without EGRESS_BLOCK_PRIVATE a private answer still connects (default deployments are unaffected)", async () => {
+  __setEgressLookupForTest(async () => [{ address: "10.0.0.5", family: 4 }]);
+  const r = await callGuarded("n8n", false);
+  assert.equal(r.err, null);
+  assert.equal(r.address, "10.0.0.5");
+});
+
+test("guardedLookup fails closed on a resolver error and on an empty answer", async () => {
+  __setEgressLookupForTest(async () => { throw new Error("ENOTFOUND"); });
+  const failed = await callGuarded("nope.example", false);
+  assert.ok(failed.err instanceof EgressError);
+  assert.match(failed.err.message, /could not be resolved: ENOTFOUND/);
+  __setEgressLookupForTest(async () => []);
+  const empty = await callGuarded("empty.example", false);
+  assert.ok(empty.err instanceof EgressError);
+  assert.match(empty.err.message, /no addresses/);
 });
