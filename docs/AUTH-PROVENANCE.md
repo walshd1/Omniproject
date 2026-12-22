@@ -18,11 +18,26 @@ the provenance is auditable, and records the one deliberate exception with its r
 | **Magic-link tokens** | same AES-256-GCM seal as the session | `lib/magic-link.ts` |
 | **PKCE code challenge** | SHA-256 via `openid-client` / Node `crypto` | `lib/oidc.ts`, `lib/oauth2.ts` |
 | **Broker PSK envelope, config-at-rest, vault** | AES-256-GCM via the same shared Node `crypto` helper | `lib/broker-psk.ts`, `lib/config-crypto.ts`, `lib/vault-store.ts` |
-| **CSRF, per-IP rate limiting, step-up re-auth** | app logic over the above primitives (not crypto) | `lib/csrf.ts`, `lib/rate-limit.ts`, `routes/auth.ts` |
+| **Passkey ENROLMENT** — the WebAuthn registration ceremony: clientData type/challenge/origin, rpIdHash, user-verification, CBOR/COSE parsing, per-format attestation-statement verification | **`@simplewebauthn/server`** (`verifyRegistrationResponse`) | `lib/webauthn-registration.ts` |
+| **Passkey ASSERTION** (approval signatures, step-up) — ECDSA P-256 signature over `authenticatorData ‖ SHA-256(clientDataJSON)` | Node `crypto.verify` (OpenSSL); the surrounding clientData / rpIdHash / flag checks are in-repo, unit-tested against a simulated authenticator | `lib/passkey.ts` |
+| **TOTP** (authenticator app) | **`otpauth`** | `lib/totp.ts` |
+| **CSRF, per-IP rate limiting, step-up re-auth, the enrolment re-auth gate** | app logic over the above primitives (not crypto) | `lib/csrf.ts`, `lib/rate-limit.ts`, `lib/step-up.ts`, `routes/auth.ts` |
 
 SSRF is preserved across all IdP hops: every `openid-client` request (discovery, JWKS, token,
 userinfo) is routed through `safeFetch` via its `customFetch` seam, so the validate-then-resolve +
 residency egress guards apply to the library's HTTP exactly as to our own.
+
+### What a passkey does and does not prove here
+
+Enrolling a second factor (passkey or TOTP) requires a **recent proof of identity** — the login itself, a
+step-up, or a password re-check — so holding a session cookie is not enough to add one. Passkey enrolment
+is then a server-verified registration: the server issues the challenge and stores the key it extracts.
+
+That ceremony does **not**, by default, prove the key lives in hardware. Authenticators may answer with
+attestation format `none` (Apple's synced passkeys always do), and a `none` registration can be produced
+in software. `WEBAUTHN_REQUIRE_ATTESTATION=true` changes that — it accepts only a statement whose
+certificate chain validates against trust anchors (`WEBAUTHN_ATTESTATION_ROOTS` for packed / TPM / U2F
+authenticators) and fails closed otherwise — at the cost of refusing un-attesting authenticators.
 
 ## The one deliberate exception: session sealing stays on Node `crypto`
 

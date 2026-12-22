@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startHarness, adminCookie, type Harness } from "./_harness";
+import { SoftAuthenticator, enrolPasskey } from "./_webauthn";
 
 /**
  * Passkey STEP-UP over the REAL app: enrol a passkey, challenge, sign a WebAuthn assertion, and verify the
@@ -21,16 +22,8 @@ process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 const RP_ID = "localhost";
 const ORIGIN = "https://localhost";
 const sha256 = (b: Buffer): Buffer => crypto.createHash("sha256").update(b).digest();
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-const publicKeySpki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-
-/** Exactly what navigator.credentials.get would return for a challenge (user-present + user-verified). */
-function authenticatorSign(challenge: string) {
-  const clientDataBytes = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: ORIGIN, crossOrigin: false }));
-  const authData = Buffer.concat([sha256(Buffer.from(RP_ID)), Buffer.from([0x05]), Buffer.alloc(4)]); // UP|UV flags
-  const signature = crypto.sign("sha256", Buffer.concat([authData, sha256(clientDataBytes)]), privateKey);
-  return { clientDataJSON: clientDataBytes.toString("base64url"), authenticatorData: authData.toString("base64url"), signature: signature.toString("base64url") };
-}
+/** The simulated authenticator: enrolled through the real registration ceremony, then asserted with. */
+const auth = new SoftAuthenticator({ rpId: RP_ID, origin: ORIGIN });
 
 let h: Harness;
 const ADMIN = adminCookie();
@@ -56,8 +49,9 @@ test("step-up challenge is refused until a passkey is enrolled", async () => {
 
 test("enrol → challenge → assertion upgrades the session to strong auth", async () => {
   // Enrol a passkey for this session (reuses the approvals passkey store).
-  const reg = await h.req("/approvals/passkey", { method: "POST", cookie: ADMIN, body: { credentialId: "cred-1", publicKeySpki } });
+  const reg = await enrolPasskey(h.req, ADMIN, auth);
   assert.ok(reg.ok, `passkey enrol failed: ${reg.status}`);
+  assert.equal((await json(reg)).credentialId, auth.credentialId, "the stored id is the authenticator's own credential id");
 
   // Before step-up: not strong.
   assert.equal((await json(await h.req("/auth/me", { cookie: ADMIN }))).strongAuth, false);
@@ -66,10 +60,10 @@ test("enrol → challenge → assertion upgrades the session to strong auth", as
   const ch = await h.req("/auth/passkey/step-up/challenge", { method: "POST", cookie: ADMIN });
   assert.equal(ch.status, 200);
   const { challenge, credentialIds } = await json(ch);
-  assert.ok(credentialIds.includes("cred-1"));
+  assert.ok(credentialIds.includes(auth.credentialId));
 
   // Sign + verify.
-  const assertion = { credentialId: "cred-1", challenge, ...authenticatorSign(challenge) };
+  const assertion = { challenge, ...auth.assert(challenge) };
   const up = await h.req("/auth/passkey/step-up", { method: "POST", cookie: ADMIN, body: assertion });
   assert.equal(up.status, 200);
   assert.equal((await json(up)).strongAuth, true);
@@ -90,7 +84,7 @@ test("a forged assertion (wrong key) is rejected", async () => {
   const clientDataBytes = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: ch.challenge, origin: ORIGIN, crossOrigin: false }));
   const authData = Buffer.concat([sha256(Buffer.from(RP_ID)), Buffer.from([0x05]), Buffer.alloc(4)]);
   const signature = crypto.sign("sha256", Buffer.concat([authData, sha256(clientDataBytes)]), rogue).toString("base64url");
-  const r = await h.req("/auth/passkey/step-up", { method: "POST", cookie: ADMIN, body: { credentialId: "cred-1", challenge: ch.challenge, clientDataJSON: clientDataBytes.toString("base64url"), authenticatorData: authData.toString("base64url"), signature } });
+  const r = await h.req("/auth/passkey/step-up", { method: "POST", cookie: ADMIN, body: { credentialId: auth.credentialId, challenge: ch.challenge, clientDataJSON: clientDataBytes.toString("base64url"), authenticatorData: authData.toString("base64url"), signature } });
   assert.equal(r.status, 401);
 });
 

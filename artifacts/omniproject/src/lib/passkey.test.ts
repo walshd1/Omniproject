@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { passkeySupported, enrolPasskey, passkeyStepUp } from "./passkey";
+import { ReauthRequiredError } from "./reauth";
 
 /**
  * WebAuthn passkey ceremonies (browser side). jsdom exposes neither `PublicKeyCredential` nor
@@ -31,68 +32,127 @@ describe("passkeySupported", () => {
 });
 
 describe("enrolPasskey", () => {
-  it("throws when the browser doesn't support passkeys", async () => {
-    await expect(enrolPasskey("user-1")).rejects.toThrow(/doesn't support passkeys/);
+  /** The gateway's creation options (WebAuthn JSON form — binary fields are base64url). */
+  const OPTIONS = {
+    challenge: "c2VydmVyLWNoYWxsZW5nZQ", // "server-challenge"
+    rp: { id: "localhost", name: "OmniProject" },
+    user: { id: "dXNlci0x", name: "ada@x.io", displayName: "ada@x.io" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+    excludeCredentials: [{ id: "AQID", type: "public-key" }],
+    authenticatorSelection: { userVerification: "required" },
+    attestation: "none",
+  };
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  /** A fetch stub answering the options call, then the finishing call. */
+  const twoStep = (finish: Response): ReturnType<typeof vi.fn> => {
+    const f = vi.fn();
+    f.mockResolvedValueOnce(json({ options: OPTIONS })).mockResolvedValueOnce(finish);
+    return f;
+  };
+  const attestation = () => ({
+    rawId: buf(1, 2, 3, 4),
+    response: { clientDataJSON: buf(123, 125), attestationObject: buf(250, 251, 252) } as unknown as AuthenticatorAttestationResponse,
   });
 
-  it("creates a credential, reads the SPKI key and registers it with the server", async () => {
-    const create = vi.fn(() =>
-      Promise.resolve({
-        rawId: buf(1, 2, 3, 4),
-        response: { getPublicKey: () => buf(9, 8, 7, 6) } as unknown as AuthenticatorAttestationResponse,
-      }),
-    );
+  it("throws when the browser doesn't support passkeys", async () => {
+    await expect(enrolPasskey()).rejects.toThrow(/doesn't support passkeys/);
+  });
+
+  it("runs the server-driven ceremony: options → create → attestation back to the server", async () => {
+    const create = vi.fn(() => Promise.resolve(attestation()));
     stubSupported({ create });
-    const fetchMock = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    const fetchMock = twoStep(json({ credentialId: "AQIDBA" }, 201));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(enrolPasskey("user-1", "MyLabel")).resolves.toBeUndefined();
+    await expect(enrolPasskey()).resolves.toBeUndefined();
 
-    // create() gets the right publicKey ceremony options.
-    const opts = (create.mock.calls[0]![0] as { publicKey: PublicKeyCredentialCreationOptions }).publicKey;
-    expect(opts.rp.name).toBe("MyLabel");
-    expect(opts.user.name).toBe("user-1");
-    expect(opts.pubKeyCredParams[0]!.alg).toBe(-7);
+    // 1. The challenge comes from the SERVER, never minted in the browser.
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/approvals/passkey/options");
+    const opts = (create.mock.calls[0] as unknown as [{ publicKey: PublicKeyCredentialCreationOptions }])[0].publicKey;
+    expect(new TextDecoder().decode(opts.challenge as ArrayBuffer)).toBe("server-challenge");
+    expect(new TextDecoder().decode(opts.user.id as ArrayBuffer)).toBe("user-1");
+    expect(opts.rp.id).toBe("localhost");
+    expect(new Uint8Array(opts.excludeCredentials![0]!.id as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
 
-    // Server registration carries base64url credentialId (no padding, url-safe) + base64 SPKI.
-    const [url, init] = fetchMock.mock.calls[0]!;
+    // 2. The authenticator's raw attestation goes back — base64url, and NO client-asserted public key.
+    const [url, init] = fetchMock.mock.calls[1]!;
     expect(url).toBe("/api/approvals/passkey");
-    const body = JSON.parse(String((init as RequestInit).body)) as { credentialId: string; publicKeySpki: string };
-    expect(body.credentialId).not.toMatch(/[+/=]/); // base64url, unpadded
-    expect(body.publicKeySpki.length).toBeGreaterThan(0);
+    const body = JSON.parse(String((init as RequestInit).body)) as Record<string, unknown> & { response: Record<string, string> };
+    expect(body["id"]).toBe("AQIDBA");
+    expect(body["rawId"]).toBe("AQIDBA");
+    expect(body["type"]).toBe("public-key");
+    expect(body.response["clientDataJSON"]).toBe("e30");
+    expect(body.response["attestationObject"]).not.toMatch(/[+/=]/); // base64url, unpadded
+    expect(body).not.toHaveProperty("publicKeySpki");
   });
 
-  it("defaults the label to \"OmniProject\"", async () => {
-    const create = vi.fn(() => Promise.resolve({ rawId: buf(1), response: { getPublicKey: () => buf(2) } }));
+  it("tolerates options with no excludeCredentials", async () => {
+    const create = vi.fn(() => Promise.resolve(attestation()));
     stubSupported({ create });
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 200 }))));
-    await enrolPasskey("u2");
-    const opts = (create.mock.calls[0]![0] as { publicKey: PublicKeyCredentialCreationOptions }).publicKey;
-    expect(opts.rp.name).toBe("OmniProject");
+    const { excludeCredentials: _omit, ...bare } = OPTIONS;
+    const f = vi.fn();
+    f.mockResolvedValueOnce(json({ options: bare })).mockResolvedValueOnce(json({}, 201));
+    vi.stubGlobal("fetch", f);
+    await enrolPasskey();
+    const opts = (create.mock.calls[0] as unknown as [{ publicKey: PublicKeyCredentialCreationOptions }])[0].publicKey;
+    expect(opts.excludeCredentials).toEqual([]);
+  });
+
+  it("raises a typed ReauthRequiredError when the gateway wants a fresh proof of identity", async () => {
+    stubSupported({ create: vi.fn() });
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ code: "reauth_required", method: "password" }, 403))));
+    const err = await enrolPasskey().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReauthRequiredError);
+    expect((err as ReauthRequiredError).method).toBe("password");
+  });
+
+  it("raises ReauthRequiredError if the session goes stale between the two steps", async () => {
+    stubSupported({ create: vi.fn(() => Promise.resolve(attestation())) });
+    vi.stubGlobal("fetch", twoStep(json({ code: "reauth_required", method: "step_up" }, 403)));
+    const err = await enrolPasskey().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReauthRequiredError);
+    expect((err as ReauthRequiredError).method).toBe("step_up");
+  });
+
+  it("surfaces the server's message when it won't start enrolment (and a fallback when it gives none)", async () => {
+    stubSupported({ create: vi.fn() });
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ error: "autonomous principals cannot enrol a human passkey" }, 403))));
+    await expect(enrolPasskey()).rejects.toThrow(/autonomous principals/);
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("nope", { status: 500 }))));
+    await expect(enrolPasskey()).rejects.toThrow(/Could not start passkey enrolment/);
   });
 
   it("throws when the ceremony is cancelled (null credential)", async () => {
     stubSupported({ create: vi.fn(() => Promise.resolve(null)) });
-    vi.stubGlobal("fetch", vi.fn());
-    await expect(enrolPasskey("u1")).rejects.toThrow(/cancelled/);
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ options: OPTIONS }))));
+    await expect(enrolPasskey()).rejects.toThrow(/cancelled/);
   });
 
-  it("throws when the authenticator returns no public key (getPublicKey returns undefined)", async () => {
-    stubSupported({ create: vi.fn(() => Promise.resolve({ rawId: buf(1), response: { getPublicKey: () => undefined } })) });
-    vi.stubGlobal("fetch", vi.fn());
-    await expect(enrolPasskey("u1")).rejects.toThrow(/usable public key/);
+  it("explains why the browser refused the ceremony", async () => {
+    const failing = (name: string, message = "") => {
+      stubSupported({ create: vi.fn(() => Promise.reject(Object.assign(new Error(message), { name }))) });
+      vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ options: OPTIONS }))));
+      return enrolPasskey();
+    };
+    await expect(failing("SecurityError")).rejects.toThrow(/WEBAUTHN_RP_ID/); // relying-party id ≠ this address
+    await expect(failing("InvalidStateError")).rejects.toThrow(/already enrolled/);
+    await expect(failing("NotAllowedError")).rejects.toThrow(/cancelled/);
+    await expect(failing("UnknownError", "authenticator went away")).rejects.toThrow(/authenticator went away/);
+    await expect(failing("UnknownError")).rejects.toThrow(/Passkey enrolment failed/);
   });
 
-  it("throws when the authenticator lacks getPublicKey entirely (optional-chaining arm)", async () => {
-    stubSupported({ create: vi.fn(() => Promise.resolve({ rawId: buf(1), response: {} })) });
-    vi.stubGlobal("fetch", vi.fn());
-    await expect(enrolPasskey("u1")).rejects.toThrow(/usable public key/);
+  it("throws when the authenticator returns no attestation", async () => {
+    stubSupported({ create: vi.fn(() => Promise.resolve({ rawId: buf(1), response: { clientDataJSON: buf(1) } })) });
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ options: OPTIONS }))));
+    await expect(enrolPasskey()).rejects.toThrow(/usable registration/);
   });
 
-  it("throws when the server rejects the registration", async () => {
-    stubSupported({ create: vi.fn(() => Promise.resolve({ rawId: buf(1), response: { getPublicKey: () => buf(2) } })) });
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("nope", { status: 500 }))));
-    await expect(enrolPasskey("u1")).rejects.toThrow(/register the passkey with the server/);
+  it("surfaces the server's verdict when it rejects the registration (and a fallback when it gives none)", async () => {
+    stubSupported({ create: vi.fn(() => Promise.resolve(attestation())) });
+    vi.stubGlobal("fetch", twoStep(json({ error: "Passkey registration could not be verified: origin mismatch" }, 403)));
+    await expect(enrolPasskey()).rejects.toThrow(/could not be verified/);
+    vi.stubGlobal("fetch", twoStep(new Response("nope", { status: 500 })));
+    await expect(enrolPasskey()).rejects.toThrow(/register the passkey with the server/);
   });
 });
 

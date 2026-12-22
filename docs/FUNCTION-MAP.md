@@ -2929,13 +2929,14 @@ Passkey (WebAuthn) signing foundation for approvals — the crypto that makes an
 
 | Function | What it does |
 | --- | --- |
-| `registerCredential` | Register a passkey public key for a user. |
+| `registerCredential` | Store a passkey public key for a user (validates the SPKI parses as an EC P-256 key first). |
 | `credentialsFor` | Every passkey registered for a user (empty if none / malformed). |
 | `getCredential` | One registered credential for `sub` by its id, or null when the user has no such passkey. |
 | `revokeCredentials` | Revoke ALL of a user's passkeys — the offboarding hook AND the admin/PMO "revoke a named individual" action: once revoked, their signatures no longer verify, so any responsibility acceptance keyed to them lapses (design §4.2). |
 | `revokeAllCredentials` | Revoke EVERYONE's passkeys — an admin/PMO emergency reset (e.g. suspected mass compromise). |
 | `issueChallenge` | Issue a fresh, one-time challenge for a specific approval `scope` (e.g. `${proposalId}:${stageId}`), binding the exact content being approved via `contentHash` so a signature can't be lifted onto another action. |
 | `consumeChallenge` | Consume a challenge: it must match what was issued for `scope`, and is deleted so it can be used ONCE. |
+| `takeChallenge` | Take (read AND delete) whatever challenge is outstanding for `scope`, or null if none. |
 | `verifyWebAuthnAssertion` | Verify a WebAuthn assertion (`navigator.credentials.get`). |
 
 ### `artifacts/api-server/src/lib/payload-guard.ts`
@@ -4127,6 +4128,9 @@ Step-up (re-authentication) for the highest-risk actions (security item D).
 | --- | --- |
 | `stepUpWindowMs` | How long a step-up stays fresh (STEP_UP_MINUTES, default 5). |
 | `stepUpFresh` | Has this session re-authenticated within the freshness window? An impossible-travel flag (lib/impossible-travel.ts) raised AFTER the last step-up invalidates it — the holder must re-verify with a step-up minted after the flag before it counts as fresh again, regardless of how recently they last stepped up before the flag was raised. |
+| `reauthFresh` | Has this session PROVEN ITS IDENTITY recently enough to enrol a new second factor (passkey / TOTP)? |
+| `reauthMethodFor` | How a session that failed {@link reauthFresh} can satisfy it — tells the SPA which prompt to show. |
+| `enrolmentReauthDenial` | The denial body for a stale enrolment attempt, or null when the caller may proceed. |
 | `requireStepUp` | Middleware: require a fresh step-up. |
 
 ### `artifacts/api-server/src/lib/storage-target-authz.ts`
@@ -4472,6 +4476,19 @@ BROWSER WEB PUSH delivery (roadmap 2.5 slice 3) — an additional notification c
 | `isAllowedPushEndpoint` | Whether an endpoint URL is https and targets a known push service (SSRF bound). |
 | `classifyPushError` | Map a push-service HTTP status to a failure result. |
 | `sendPush` | Send one encrypted Web Push. |
+
+### `artifacts/api-server/src/lib/webauthn-registration.ts`
+
+Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side.
+
+| Function | What it does |
+| --- | --- |
+| `webauthnRpId` | Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side. |
+| `webauthnOrigin` | — |
+| `attestationRequired` | Must enrolment present a verifiable, trust-anchored attestation (hardware-backed key)? Default: no. |
+| `beginRegistration` | The creation options for `navigator.credentials.create`, plus the one-time challenge stored for `sub`. |
+| `assertAttestationPolicy` | Enforce the attestation policy on an already ceremony-verified registration. |
+| `finishRegistration` | Verify a registration response against the challenge issued to `sub`, enforce the attestation policy, and store the credential. |
 
 ### `artifacts/api-server/src/lib/webhooks.ts`
 
