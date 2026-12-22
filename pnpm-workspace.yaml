@@ -35,11 +35,11 @@ packages:
 
 catalog:
   '@tailwindcss/vite': ^4.3.3
-  '@tanstack/react-query': ^5.101.4
-  '@types/node': ^26.1.2
+  '@tanstack/react-query': ^5.108.3
+  '@types/node': ^26.6.11
   '@types/react': ^19.3.0
-  '@types/react-dom': ^19.2.0
-  '@vitejs/plugin-react': ^6.3.0
+  '@types/react-dom': ^19.3.0
+  '@vitejs/plugin-react': ^6.3.1
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
   drizzle-orm: ^0.45.2
@@ -49,11 +49,11 @@ catalog:
   # an exact version match between the two packages at runtime).
   react: 19.3.1
   react-dom: 19.3.1
-  tailwind-merge: ^3.6.0
+  tailwind-merge: ^3.7.3
   tailwindcss: ^4.3.3
   tsx: ^4.23.15
-  vite: ^8.1.6
-  wouter: ^3.3.5
+  vite: ^8.3.7
+  wouter: ^3.13.0
   zod: ^4.6.7
 
 autoInstallPeers: false
@@ -225,9 +225,12 @@ overrides:
   # c8>test-exclude. No 13.x fix exists (the whole 13.x line is inside the affected <=14.0.1 range), so
   # it moves to 14.x.
   "glob@>=9.0.0 <14.0.2": ">=14.0.2 <15.0.0"
-  # minimatch globparts amplification DoS (GHSA-g3hv-75wg-m249), via @stryker-mutator + c8. Floor to the
-  # 11.x line the tree already resolves (11.0.9) on other paths.
-  "minimatch@>=7.0.0 <11.0.1": ">=11.0.1 <12.0.0"
+  # minimatch — two advisories, both via @stryker-mutator + c8, both dev/test tooling:
+  #   - globparts amplification DoS (GHSA-g3hv-75wg-m249), fixed on the 11.x line at 11.0.1.
+  #   - proto-key bypasses cache-key weighting in the shared matcher cache (GHSA/alert #149, LOW),
+  #     fixed at 11.0.10. Raising the floor to 11.0.10 supersedes Dependabot PR #1100 (a lockfile-only
+  #     11.0.9 -> 11.0.10 bump) by pinning the fix in the override instead of only in the lockfile.
+  "minimatch@>=7.0.0 <11.0.10": ">=11.0.10 <12.0.0"
   # postcss-selector-parser quadratic flat-selector parsing → CPU exhaustion (GHSA-rj75-hqrm-r3gf), via
   # @tailwindcss/typography. Stay on the 6.x line (6.1.6), not the 7.x major.
   "postcss-selector-parser@<6.1.5": ">=6.1.6 <7.0.0"
@@ -235,6 +238,13 @@ overrides:
   # stringify DoS (GHSA-q8mj-m7cp-5q26, GHSA-6pq8-jhm2-2vcw). Runtime (express / typed-rest-client).
   # Floor to 6.17.1 — the version body-parser already resolves — so qs dedupes to one copy.
   "qs@>=2.2.5 <6.16.1": ">=6.17.1 <7.0.0"
+  # node-semver ReDoS in range parsing (GHSA-rfgr-cjwv-66j6 / CVE-2026-137201, MODERATE; alerts #151/#152).
+  # Crafted range strings (long runs of `v`/`=`) make range parsing quadratic and block the event loop.
+  # Affected <5.7.3, 6.0.0–<6.3.2, 7.0.0–<7.8.6. The tree resolves 6.3.1 (via @babel) and 7.7.4 / 7.8.5
+  # (via @stryker-mutator mutation testing + make-dir) — all dev/build tooling, none passing untrusted
+  # ranges to semver at runtime, so real exposure is low. In-major patch floors to the fixed versions.
+  "semver@>=6.0.0 <6.3.2": ">=6.3.2 <7.0.0"
+  "semver@>=7.0.0 <7.8.6": ">=7.8.6 <8.0.0"
 
 allowBuilds:
   esbuild: true
