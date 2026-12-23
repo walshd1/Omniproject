@@ -152,7 +152,13 @@ stale or header-tampered traffic. The reference broker **verifies it** (`p2`): a
 present-but-invalid signature is **401**; an absent signature is allowed unless
 `BROKER_REQUIRE_SIG` is set, which makes a signature mandatory (closing the
 strip-the-header downgrade). Dry-run `verify:true` probes are exempt (they touch
-no backend).
+no backend). That exemption is only safe if it is true: a broker **MUST** answer a
+`verify:true` request with the no-op acknowledgement **before** dispatching any
+action, and must decide "this is a probe" in exactly one place — an unsigned
+request that is treated as a probe by the signature check but as a real call by
+the router is replayable forever. The reference broker short-circuits ahead of
+its signature check; the n8n workflows do it in the `Verify probe?` node that
+`withGatewayAuth` places directly after the gate.
 
 | Header | Meaning |
 |---|---|
