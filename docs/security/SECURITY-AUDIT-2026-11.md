@@ -162,11 +162,38 @@ follow-ups (2026-12)** — each entry below records what changed and what still 
   in every catalogue backend's workflow and every shipped blueprint no node is reachable from a Webhook
   except through the gate. Disabling the signature comparison makes three of the interop tests fail.
 - **How far this was verified, and what remains:**
-  - The node source was run inside n8n's own Code-node sandboxes taken from the published packages
-    (the 2.x task-runner require-resolver and the 1.x `@n8n/vm2` VM) with a real gateway-signed
-    request. **No full n8n instance was run** — `$env`, `$input` and node lookups were stand-ins, and
-    this environment has no Docker. Import a regenerated workflow and run the Configurator's Verify
-    before relying on it.
+  - **Run against a real n8n.** `scripts/ci/n8n-live.sh` imports the generated OpenProject workflow
+    into n8n with n8n's own CLI, activates it, and drives its production webhook with the real
+    `ReferenceBroker` and a fixture backend (`scripts/src/verify-n8n-live.ts`, 23 checks): an outsider
+    with only the URL is refused and the backend is never called; the gateway's probes, a read and a
+    write are served end to end with sealed replies and the user's own token reaching the backend; a
+    captured request cannot be replayed (the nonce survives across executions in n8n's static data),
+    altered, re-signed or sent late. The CI job `n8n-live` runs it on every pull request against the
+    n8n container image the compose files pin and against an n8n 2.x image. It was developed and first
+    passed against n8n 1.123.61 and 2.49.9 installed from npm, where a host missing `BROKER_PSK`,
+    `NODE_FUNCTION_ALLOW_BUILTIN=crypto` or (2.x) `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` was also
+    confirmed to answer `401` naming the setting.
+  - **Running it found three defects the stand-in tests could not**, all fixed:
+    1. *A verify probe could run a real action in the two hand-maintained workflows.* The gate lets the
+       Configurator's probe through unsigned (a connectivity check, per the broker protocol) on the
+       assumption that it only reaches a no-op. Generated workflows had that no-op branch;
+       `omniproject-core-sync.json` and `omniproject-time-travel.json` did not, so a probe went on to
+       the backend nodes — and, being exempt from the signature, timestamp and nonce, a captured probe
+       could be replayed without limit. The generated branch also tested a narrower condition than the
+       gate's exemption (`body.verify` vs. `body.verify || payload.verify`). Now `withGatewayAuth` puts
+       a `Verify probe?` node directly after the gate in every workflow, branching on the gate's own
+       `omniAuth.probe` flag; a structural test requires that with its "not a probe" branch cut only
+       code and respond nodes remain reachable, for every catalogue backend and every shipped file.
+    2. Generated workflows had no `webhookId`, so imported through n8n's CLI or API (not the editor)
+       they were served at `/webhook/<workflow id>/webhook/omniproject` and the documented URL
+       answered 404.
+    3. Reads reached a per-user-token backend with an empty bearer, because the gateway puts the token
+       in the payload only on writes (see the changelog).
+  - Not covered by the CI run: only the generated OpenProject workflow is driven end to end. The two
+    hand-maintained workflows were run by hand on n8n 1.123.61 — outsider, probe, replay, tamper and
+    signature checks pass; their data paths were not exercised (they expect a different backend than
+    the fixture). Also not covered: other vendors' nodes and n8n credentials, n8n queue mode, and a
+    real vendor API.
   - **Existing installs must re-import their workflow** and set `BROKER_PSK`,
     `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n.
   - The replay guard is per workflow and best-effort across n8n queue-mode workers.

@@ -8,6 +8,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Added
 
+- **`n8n-live`: the gateway-authentication gate is now tested against a real n8n.** A new CI job
+  (and `scripts/ci/n8n-live.sh`, runnable locally with Docker) starts the n8n service from the shipped
+  compose file, imports a generated workflow with n8n's own CLI, activates it, and drives its
+  production webhook with the real gateway client and a fixture backend
+  (`pnpm --filter @workspace/scripts run verify-n8n-live`, 23 checks): an outsider holding only the
+  URL is refused before any backend call; the gateway's probes, a read and a write run end to end with
+  sealed replies and the signed-in user's token reaching the backend; a captured request cannot be
+  replayed, altered, re-signed or delivered late. It runs against the pinned image and an n8n 2.x
+  image. Building it surfaced the three workflow defects listed under Fixed.
+
 - **Analytics & agile-reporting engines + surfaces (#927–#941).** A wave of read-only reporting engines
   (pure catalogue modules) with matching SPA report surfaces: burn-up / burn-down / cumulative-flow
   (#927), velocity (#928), skills-gap analysis (#929), benefit realisation roll-up (#930), sprint
@@ -88,8 +98,23 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
   backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
   nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
-  cleartext `Authorization` header on a sealed request (the signature does not cover it). Found by
-  driving a real n8n; **re-import the regenerated workflows** to pick it up.
+  cleartext `Authorization` header on a sealed request (the signature does not cover it). Confirmed
+  against a real n8n (the backend received `Bearer ` with nothing after it); **re-import the
+  regenerated workflows** to pick it up.
+
+- **A verify probe could run a real action in the hand-maintained n8n workflows.** The gate accepts
+  the Configurator's `{ verify: true }` probe unsigned, which is only safe if a probe is answered with
+  a no-op. Generated workflows did that; `omniproject-core-sync.json` and
+  `omniproject-time-travel.json` had no such branch, so a probe ran the action it named and a captured
+  probe was replayable (no signature, timestamp or nonce applies to it). Every workflow now gets a
+  `Verify probe?` node directly after the gate, branching on the gate's own decision rather than a
+  second reading of the body. Found by running the workflows on a real n8n.
+
+- **Generated n8n workflows 404'd at the documented webhook URL when imported without the editor.**
+  The generated Webhook node had no `webhookId`. n8n's editor adds one on a UI import, but
+  `n8n import:workflow` and the n8n API do not, and n8n then serves the node at
+  `/webhook/<workflow id>/webhook/omniproject` instead of `/webhook/omniproject`. The generator now
+  sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
 
 - **Broker-isolation & compose CI guards had real blind spots — now closed and stricter.** The
   broker-isolation guard stripped comments with a naive `indexOf("//")`, which truncated string
