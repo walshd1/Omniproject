@@ -112,3 +112,98 @@ test("the slim (small-org) profile is registered as production-intent", () => {
   assert.ok(slim, "docker-compose.slim.yml must be registered in COMPOSE_FILES");
   assert.equal(slim!.prod, true, "slim is a real deploy target, not a dev/test rig — must get gateway hardening");
 });
+
+// ── Audit WEBHOOK-1 / TRUST_PROXY: the broker hop is authenticated, and a proxied gateway trusts its proxy ──
+const HARDENED = `
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true`;
+
+test("prod: a gateway pointed at a broker without BROKER_PSK is flagged", () => {
+  const doc = parse(`
+services:
+  omni-shell:
+    image: omni:1.0${HARDENED}
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+`);
+  const issues = auditComposeDoc("x.yml", doc, { prod: true });
+  assert.ok(issues.some((i) => i.service === "omni-shell" && /no BROKER_PSK/.test(i.message)), JSON.stringify(issues));
+});
+
+test("prod: an n8n service without the shared key, or without crypto allowed, is flagged (map and list env forms)", () => {
+  const doc = parse(`
+services:
+  omni-shell:
+    image: omni:1.0${HARDENED}
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+      BROKER_PSK: \${BROKER_PSK:?required}
+  n8n:
+    image: n8nio/n8n:1.123.61
+    environment:
+      - N8N_PORT=5678
+      - NODE_FUNCTION_ALLOW_BUILTIN=fs
+  n8n-worker:
+    image: docker.n8n.io/n8nio/n8n:1.123.61
+    environment:
+      BROKER_PSK: \${BROKER_PSK:?required}
+`);
+  const issues = auditComposeDoc("x.yml", doc, { prod: true });
+  assert.ok(issues.some((i) => i.service === "n8n" && /no BROKER_PSK/.test(i.message)));
+  assert.ok(issues.some((i) => i.service === "n8n" && /crypto module/.test(i.message)), "fs alone is not crypto");
+  assert.ok(issues.some((i) => i.service === "n8n-worker" && /crypto module/.test(i.message)), "a worker runs Code nodes too");
+  assert.ok(!issues.some((i) => i.service === "n8n-worker" && /no BROKER_PSK/.test(i.message)));
+});
+
+test("prod: a gateway behind a bundled Traefik must set TRUST_PROXY; without a bundled proxy it need not", () => {
+  const withProxy = (trust: string) => parse(`
+services:
+  traefik:
+    image: traefik:v3.7.5
+  omni-shell:
+    image: omni:1.0${HARDENED}
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+      BROKER_PSK: k${trust}
+`);
+  assert.ok(auditComposeDoc("x.yml", withProxy(""), { prod: true }).some((i) => /TRUST_PROXY/.test(i.message)));
+  assert.deepEqual(auditComposeDoc("x.yml", withProxy("\n      TRUST_PROXY: 1"), { prod: true }), []);
+
+  const direct = parse(`
+services:
+  omni-shell:
+    image: omni:1.0${HARDENED}
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+      BROKER_PSK: k
+`);
+  assert.deepEqual(auditComposeDoc("x.yml", direct, { prod: true }), []);
+});
+
+test("a fully wired prod stack passes; non-prod files are not held to the broker-hop rules", () => {
+  const yaml = `
+services:
+  omni-shell:
+    image: omni:1.0${HARDENED}
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+      BROKER_PSK: k
+  n8n:
+    image: n8nio/n8n:1.123.61
+    environment:
+      BROKER_PSK: k
+      NODE_FUNCTION_ALLOW_BUILTIN: "crypto,util"
+`;
+  assert.deepEqual(auditComposeDoc("x.yml", parse(yaml), { prod: true }), []);
+  const bare = parse(`
+services:
+  gateway:
+    image: omni:1.0
+    environment:
+      BROKER_URL: http://n8n:5678/webhook/omniproject
+  n8n:
+    image: n8nio/n8n:1.123.61
+`);
+  assert.deepEqual(auditComposeDoc("dev.yml", bare, { prod: false }), []);
+});

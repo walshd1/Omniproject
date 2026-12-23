@@ -39,6 +39,7 @@ helm upgrade --install omni deploy/helm/omniproject \
 # Provide secrets out-of-band (do NOT inline real values in values.yaml):
 kubectl -n omniproject create secret generic omni-omniproject-secrets \
   --from-literal=SESSION_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=BROKER_PSK="$(openssl rand -hex 32)" \
   --from-literal=OIDC_ISSUER_URL=https://your-idp/... \
   --from-literal=OIDC_CLIENT_ID=... --from-literal=OIDC_CLIENT_SECRET=...
 # ...or reference it: --set secret.create=false --set secret.existingSecret=omni-omniproject-secrets

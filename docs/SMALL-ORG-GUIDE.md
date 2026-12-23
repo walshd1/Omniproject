@@ -39,8 +39,13 @@ setup packaged up — `omni-shell` + a single n8n, nothing else, the same defaul
 
 ```bash
 export SESSION_SECRET=$(openssl rand -hex 32)
+export BROKER_PSK=$(openssl rand -hex 32)   # shared by the shell and n8n — authenticates that hop
 docker compose -f docker-compose.slim.yml up -d
 ```
+
+(The compose file needs `BROKER_PSK` because it bundles n8n: the shell signs what it sends, and the
+n8n workflows refuse anything that isn't signed. Running the shell alone with no broker needs only
+`SESSION_SECRET`.)
 
 ## Pick your type in the Configurator
 

@@ -84,3 +84,31 @@ test("an unauthenticated caller gets 401 from both endpoints", async () => {
   assert.equal((await h.req("/auth/sessions")).status, 401);
   assert.equal((await h.req("/auth/sessions/revoke", { method: "POST", body: { others: true } })).status, 401);
 });
+
+// ── Audit M2: logout revokes server-side, not just in this browser ──
+test("M2: logout revokes the session, so a captured copy of the cookie is dead afterwards", async () => {
+  const stolenCopy = dev("salt-logout"); // the same cookie value an attacker would have captured
+  assert.equal((await get("/auth/sessions", stolenCopy)).status, 200);
+
+  const out = await h.req("/auth/logout", { method: "POST", cookie: dev("salt-logout") });
+  assert.equal(out.status, 200);
+  assert.deepEqual(await out.json(), { ok: true });
+
+  // Replaying the captured cookie no longer authenticates.
+  assert.equal((await get("/auth/sessions", stolenCopy)).status, 401);
+  assert.equal((await get("/projects", stolenCopy)).status, 401);
+});
+
+test("M2: logout only ends THAT session — the user's other devices stay signed in", async () => {
+  await get("/auth/sessions", dev("salt-laptop"));
+  await get("/auth/sessions", dev("salt-phone"));
+  assert.equal((await h.req("/auth/logout", { method: "POST", cookie: dev("salt-laptop") })).status, 200);
+  assert.equal((await get("/auth/sessions", dev("salt-laptop"))).status, 401);
+  assert.equal((await get("/auth/sessions", dev("salt-phone"))).status, 200);
+});
+
+test("M2: logout without a session (or with an already-revoked one) still succeeds", async () => {
+  assert.equal((await h.req("/auth/logout", { method: "POST" })).status, 200);
+  await h.req("/auth/logout", { method: "POST", cookie: dev("salt-twice") });
+  assert.equal((await h.req("/auth/logout", { method: "POST", cookie: dev("salt-twice") })).status, 200);
+});

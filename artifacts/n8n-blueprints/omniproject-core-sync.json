@@ -21,18 +21,27 @@
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [-360, 320],
+      "position": [
+        -800,
+        320
+      ],
       "webhookId": "omniproject-core-sync"
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
           "conditions": [
             {
               "leftValue": "={{ $json.body.origin }}",
               "rightValue": "={{ $json.body.payload && $json.body.payload.lastUpdatedBy }}",
-              "operator": { "type": "string", "operation": "notEquals" }
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
             }
           ],
           "combinator": "and"
@@ -43,7 +52,10 @@
       "name": "Drop Loop? (origin != lastUpdatedBy)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [-160, 320],
+      "position": [
+        -160,
+        320
+      ],
       "notes": "Idempotency / loop guard. The gateway sends X-OmniProject-Idempotency-Key and origin. If an inbound change already originated from this system (origin === lastUpdatedBy), the false branch drops it to prevent webhook storms."
     },
     {
@@ -52,9 +64,19 @@
           "values": [
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "list_projects", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "list_projects",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -63,9 +85,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "list_issues", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "list_issues",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -74,9 +106,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "create_issue", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "create_issue",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -85,9 +127,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "update_issue", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "update_issue",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -96,9 +148,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "get_resource_capacity", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "get_resource_capacity",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -107,9 +169,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "get_project_financials", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "get_project_financials",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -118,9 +190,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "get_portfolio_health", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "get_portfolio_health",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -129,9 +211,19 @@
             },
             {
               "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "loose" },
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose"
+                },
                 "conditions": [
-                  { "leftValue": "={{ $json.body.action }}", "rightValue": "get_capabilities", "operator": { "type": "string", "operation": "equals" } }
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "get_capabilities",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
                 ],
                 "combinator": "and"
               },
@@ -140,13 +232,18 @@
             }
           ]
         },
-        "options": { "fallbackOutput": "extra" }
+        "options": {
+          "fallbackOutput": "extra"
+        }
       },
       "id": "33333333-3333-4333-8333-333333333333",
       "name": "Route Action",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3,
-      "position": [80, 240]
+      "position": [
+        80,
+        240
+      ]
     },
     {
       "parameters": {
@@ -155,7 +252,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            }
           ]
         },
         "options": {}
@@ -164,7 +264,10 @@
       "name": "List Projects (Plane/OpenProject)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, -120],
+      "position": [
+        340,
+        -120
+      ],
       "notes": "Dynamic per-user impersonation: Authorization uses the active user's OIDC token from payload.userContext.token, not a shared admin key."
     },
     {
@@ -174,7 +277,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            }
           ]
         },
         "options": {}
@@ -183,7 +289,10 @@
       "name": "List Issues",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 80]
+      "position": [
+        340,
+        80
+      ]
     },
     {
       "parameters": {
@@ -192,8 +301,14 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" },
-            { "name": "X-OmniProject-Idempotency-Key", "value": "={{ $json.body.idempotencyKey }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            },
+            {
+              "name": "X-OmniProject-Idempotency-Key",
+              "value": "={{ $json.body.idempotencyKey }}"
+            }
           ]
         },
         "sendBody": true,
@@ -205,7 +320,10 @@
       "name": "Create Issue",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 300],
+      "position": [
+        340,
+        300
+      ],
       "notes": "Writes lastUpdatedBy = origin so the loop guard can drop the echo webhook this write will trigger."
     },
     {
@@ -215,8 +333,14 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" },
-            { "name": "X-OmniProject-Idempotency-Key", "value": "={{ $json.body.idempotencyKey }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            },
+            {
+              "name": "X-OmniProject-Idempotency-Key",
+              "value": "={{ $json.body.idempotencyKey }}"
+            }
           ]
         },
         "sendBody": true,
@@ -228,27 +352,36 @@
       "name": "Update Issue",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 520]
+      "position": [
+        340,
+        520
+      ]
     },
     {
       "parameters": {
-        "jsCode": "// Normalize any backend response into the N8nActionResult contract\n// expected by the OmniProject gateway: { success, data, message }.\nconst action = $('Webhook').first().json.body.action;\nconst rows = items.map((i) => i.json);\nconst data = rows.length === 1 ? rows[0] : rows;\nreturn [{ json: { success: true, data, message: action + ' ok' } }];"
+        "jsCode": "// Normalize any backend response into the N8nActionResult contract\n// expected by the OmniProject gateway: { success, data, message }.\nconst action = $('Gateway auth').first().json.body.action;\nconst rows = items.map((i) => i.json);\nconst data = rows.length === 1 ? rows[0] : rows;\nreturn [{ json: { success: true, data, message: action + ' ok' } }];"
       },
       "id": "88888888-8888-4888-8888-888888888888",
       "name": "Normalize → N8nActionResult",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [620, 200]
+      "position": [
+        620,
+        200
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const action = $('Webhook').first().json.body.action;\nreturn [{ json: { success: false, data: {}, message: 'Unsupported action: ' + action } }];"
+        "jsCode": "const action = $('Gateway auth').first().json.body.action;\nreturn [{ json: { success: false, data: {}, message: 'Unsupported action: ' + action } }];"
       },
       "id": "99999999-9999-4999-8999-999999999999",
       "name": "Unsupported Action",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [620, 480]
+      "position": [
+        620,
+        480
+      ]
     },
     {
       "parameters": {
@@ -258,7 +391,10 @@
       "name": "Drop (loop)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [80, 560]
+      "position": [
+        80,
+        560
+      ]
     },
     {
       "parameters": {
@@ -269,7 +405,10 @@
       "name": "Respond N8nActionResult",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [880, 320]
+      "position": [
+        1100,
+        320
+      ]
     },
     {
       "parameters": {
@@ -278,7 +417,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            }
           ]
         },
         "options": {}
@@ -287,7 +429,10 @@
       "name": "Resource Capacity (Enterprise: Dynamics 365 BC Jobs / OSS: TaskJuggler)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 740],
+      "position": [
+        340,
+        740
+      ],
       "notes": "ENTERPRISE: Microsoft Dynamics 365 Business Central Job Ledger (/api/v2.0/companies/jobs). OSS: replace with TaskJuggler resource report or native worker-assignment tables. Map → ResourceCapacity[] (resourceId, resourceName, role, allocationPercentage, assignedHours, availableHours, utilizationState)."
     },
     {
@@ -297,7 +442,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            }
           ]
         },
         "options": {}
@@ -306,7 +454,10 @@
       "name": "Project Financials (Enterprise: SAP S/4HANA / OSS: Dolibarr|Odoo)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 940],
+      "position": [
+        340,
+        940
+      ],
       "notes": "ENTERPRISE: SAP S/4HANA Project API (OData). OSS: pull budget line items from Dolibarr ERP or Odoo Community tables. Compute EVM and map → ProjectFinancials (currency, budgetAllocated, actualBurn, earnedValue, cpi, spi, financialHealth, forecastCostAtCompletion)."
     },
     {
@@ -316,7 +467,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $json.body.payload.userContext.token }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.payload.userContext.token }}"
+            }
           ]
         },
         "options": {}
@@ -325,7 +479,10 @@
       "name": "Portfolio Health (OSS: OpenProject PPM / Enterprise: SAP|Dynamics rollup)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [340, 1140],
+      "position": [
+        340,
+        1140
+      ],
       "notes": "OSS: OpenProject high-level PPM project health records (/api/v3/projects). ENTERPRISE: aggregate from SAP S/4HANA / Dynamics 365 rollups. Map → PortfolioHealthSummary[] (projectId, projectName, ragStatus, scheduleVarianceDays, budgetVariancePercentage, activeBlockersCount)."
     },
     {
@@ -336,7 +493,10 @@
       "name": "Capabilities (edit me)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [340, 1340]
+      "position": [
+        340,
+        1340
+      ]
     },
     {
       "parameters": {
@@ -348,7 +508,10 @@
       "name": "Dual Routing Notes",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
-      "position": [-360, 220]
+      "position": [
+        -360,
+        220
+      ]
     },
     {
       "parameters": {
@@ -360,64 +523,346 @@
       "name": "Notes",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
-      "position": [-360, -160]
+      "position": [
+        -360,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// OmniProject gateway authentication — GENERATED, do not edit (regenerate the workflow instead).\n// Opens the gateway's sealed request and verifies its signature, freshness and single use, so the\n// webhook URL alone grants nothing. Needs on this n8n host: BROKER_PSK (same value as the gateway),\n// NODE_FUNCTION_ALLOW_BUILTIN=crypto, and on n8n 2.x N8N_BLOCK_ENV_ACCESS_IN_NODE=false.\nconst MAX_AGE_MS = 300000;\nconst MAX_NONCES = 5000;\nconst input = $input.first().json || {};\nconst headers = input.headers || {};\nconst wire = input.body;\nconst deny = (message) => [{ json: { success: false, data: {}, message: 'gateway authentication failed: ' + message, omniAuth: { ok: false } } }];\nlet crypto = null;\nlet psk = '';\nlet allowUnsigned = false;\nlet staticVersion = 1;\nlet problem = '';\ntry { crypto = require('crypto'); } catch (e) { problem = 'n8n does not allow the crypto module in Code nodes (set NODE_FUNCTION_ALLOW_BUILTIN=crypto)'; }\ntry {\n  psk = String($env.BROKER_PSK || '').trim();\n  allowUnsigned = String($env.OMNI_BROKER_ALLOW_UNSIGNED || '').trim().toLowerCase() === 'true';\n  staticVersion = Number($env.OMNI_BROKER_KEY_VERSION) || 1;\n} catch (e) { problem = problem || 'n8n is blocking environment access, so the broker key cannot be read (set N8N_BLOCK_ENV_ACCESS_IN_NODE=false)'; }\nconst hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();\nconst aesKey = () => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from('broker-psk/v2'), Buffer.from([1])]));\n\nif (!psk) {\n  // No key on this host. Plaintext is accepted ONLY by explicit opt-in (a local gateway in dev mode).\n  if (allowUnsigned && !problem) return [{ json: { omniAuth: { ok: true, sealed: false }, headers, body: wire && typeof wire === 'object' ? wire : {} } }];\n  return deny(problem || 'BROKER_PSK is not set on the n8n host');\n}\nif (problem) return deny(problem);\nif (!wire || typeof wire !== 'object' || typeof wire.enc !== 'string' || wire.enc.slice(0, 3) !== 'p2.') return deny('request is not sealed');\n\nlet envelope = null;\ntry {\n  const raw = Buffer.from(wire.enc.slice(3), 'base64url');\n  if (raw.length < 28) throw new Error('short');\n  const opener = crypto.createDecipheriv('aes-256-gcm', aesKey(), raw.subarray(0, 12));\n  opener.setAuthTag(raw.subarray(12, 28));\n  envelope = JSON.parse(Buffer.concat([opener.update(raw.subarray(28)), opener.final()]).toString('utf8'));\n} catch (e) { return deny('seal did not open (wrong key, or tampered)'); }\nif (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return deny('malformed envelope');\n\nconst bind = envelope.__bind && typeof envelope.__bind === 'object' ? envelope.__bind : null;\ndelete envelope.__bind; // transport-only: never handed to a backend node\nconst payload = envelope.payload && typeof envelope.payload === 'object' ? envelope.payload : {};\nconst pass = (extra) => [{ json: { omniAuth: Object.assign({ ok: true, sealed: true }, extra), headers, body: envelope } }];\n\n// A dry-run probe touches no backend and the seal has already authenticated its sender.\nif (envelope.verify === true || payload.verify === true) return pass({ probe: true });\n\nconst sig = String(headers['x-omni-sig'] || '');\nconst nonce = String(headers['x-omni-nonce'] || '');\nconst ts = Number(headers['x-omni-ts']);\nif (!sig || !nonce || !Number.isFinite(ts)) return deny('missing request signature');\n\nconst text = (v) => String(v === undefined || v === null ? '' : v);\nconst version = bind && bind.bkver !== undefined && bind.bkver !== null ? bind.bkver : staticVersion;\nconst master = hmac(psk, 'broker:v' + version).toString('hex');\nconst key = bind ? hmac(master, [bind.sub, bind.smono, bind.salt].join('\\n')).toString('hex') : master;\nconst bindCanon = bind ? [bind.sub, bind.smono, bind.salt, text(bind.bkver)].join('\\x1f') : '';\nconst bodyHash = crypto.createHash('sha256').update(JSON.stringify({ v: wire.v, enc: wire.enc })).digest('hex');\nconst canonical = ['v2', 'POST', text(envelope.action), text(envelope.source), text(envelope.idempotencyKey), text(envelope.origin), String(ts), nonce, bindCanon, bodyHash].join('\\n');\nconst expected = hmac(key, canonical).toString('hex');\n// Constant-time compare, in plain JS so it behaves identically in every n8n sandbox.\nlet differs = expected.length ^ sig.length;\nfor (let i = 0; i < expected.length; i++) differs |= expected.charCodeAt(i) ^ sig.charCodeAt(i % (sig.length || 1));\nif (differs !== 0) return deny('bad signature');\n\nconst now = Date.now();\nif (Math.abs(now - ts) > MAX_AGE_MS) return deny('stale request');\n\n// Single use. Workflow static data persists between production executions; it is not a lock, so under\n// concurrent executions this is best-effort — the freshness window above is the hard bound.\ntry {\n  const store = $getWorkflowStaticData('global');\n  const seen = store.omniNonces && typeof store.omniNonces === 'object' ? store.omniNonces : {};\n  const kept = {};\n  for (const k of Object.keys(seen)) if (now - seen[k] <= MAX_AGE_MS) kept[k] = seen[k];\n  if (Object.prototype.hasOwnProperty.call(kept, nonce)) return deny('replayed request');\n  const keys = Object.keys(kept);\n  if (keys.length >= MAX_NONCES) keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES + 1).forEach((k) => { delete kept[k]; });\n  kept[nonce] = now;\n  store.omniNonces = kept;\n} catch (e) { /* static data unavailable (a manual test run) */ }\n\nreturn pass({ sub: bind ? text(bind.sub) : null });"
+      },
+      "id": "0a0a0a0a-0000-4000-8000-000000000000",
+      "name": "Gateway auth",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -580,
+        320
+      ],
+      "notes": "Opens the gateway's sealed request and verifies its signature, freshness and nonce. Needs BROKER_PSK and NODE_FUNCTION_ALLOW_BUILTIN=crypto on this n8n host."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.omniAuth.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0a0a0a0a-0000-4000-8000-000000000001",
+      "name": "Authentic?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -360,
+        320
+      ],
+      "notes": "Only a request the gateway sealed and signed goes any further."
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "0a0a0a0a-0000-4000-8000-000000000002",
+      "name": "Reject (unauthenticated)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        540
+      ],
+      "notes": "401 — the caller did not prove it is the gateway. Nothing downstream ran."
+    },
+    {
+      "parameters": {
+        "jsCode": "// OmniProject reply sealing — GENERATED, do not edit. A sealed request gets a sealed reply.\nconst reply = $input.first().json;\nlet auth = {};\ntry { auth = $('Gateway auth').first().json.omniAuth || {}; } catch (e) { auth = {}; }\nif (!auth.sealed) return [{ json: reply }];\nlet crypto = null;\nlet psk = '';\nlet allowUnsigned = false;\nlet staticVersion = 1;\nlet problem = '';\ntry { crypto = require('crypto'); } catch (e) { problem = 'n8n does not allow the crypto module in Code nodes (set NODE_FUNCTION_ALLOW_BUILTIN=crypto)'; }\ntry {\n  psk = String($env.BROKER_PSK || '').trim();\n  allowUnsigned = String($env.OMNI_BROKER_ALLOW_UNSIGNED || '').trim().toLowerCase() === 'true';\n  staticVersion = Number($env.OMNI_BROKER_KEY_VERSION) || 1;\n} catch (e) { problem = problem || 'n8n is blocking environment access, so the broker key cannot be read (set N8N_BLOCK_ENV_ACCESS_IN_NODE=false)'; }\nconst hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();\nconst aesKey = () => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from('broker-psk/v2'), Buffer.from([1])]));\nif (problem || !psk) throw new Error('cannot seal the reply: ' + (problem || 'BROKER_PSK is not set on the n8n host'));\nconst iv = crypto.randomBytes(12);\nconst sealer = crypto.createCipheriv('aes-256-gcm', aesKey(), iv);\nconst body = Buffer.concat([sealer.update(JSON.stringify(reply), 'utf8'), sealer.final()]);\nreturn [{ json: { v: 2, enc: 'p2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];"
+      },
+      "id": "0a0a0a0a-0000-4000-8000-000000000003",
+      "name": "Seal reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        320
+      ],
+      "notes": "Seals the reply when the request arrived sealed, so the hop is opaque in both directions."
     }
   ],
   "connections": {
     "Webhook": {
-      "main": [[{ "node": "Drop Loop? (origin != lastUpdatedBy)", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Gateway auth",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Drop Loop? (origin != lastUpdatedBy)": {
       "main": [
-        [{ "node": "Route Action", "type": "main", "index": 0 }],
-        [{ "node": "Drop (loop)", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Drop (loop)",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Route Action": {
       "main": [
-        [{ "node": "List Projects (Plane/OpenProject)", "type": "main", "index": 0 }],
-        [{ "node": "List Issues", "type": "main", "index": 0 }],
-        [{ "node": "Create Issue", "type": "main", "index": 0 }],
-        [{ "node": "Update Issue", "type": "main", "index": 0 }],
-        [{ "node": "Resource Capacity (Enterprise: Dynamics 365 BC Jobs / OSS: TaskJuggler)", "type": "main", "index": 0 }],
-        [{ "node": "Project Financials (Enterprise: SAP S/4HANA / OSS: Dolibarr|Odoo)", "type": "main", "index": 0 }],
-        [{ "node": "Portfolio Health (OSS: OpenProject PPM / Enterprise: SAP|Dynamics rollup)", "type": "main", "index": 0 }],
-        [{ "node": "Capabilities (edit me)", "type": "main", "index": 0 }],
-        [{ "node": "Unsupported Action", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "List Projects (Plane/OpenProject)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List Issues",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resource Capacity (Enterprise: Dynamics 365 BC Jobs / OSS: TaskJuggler)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Project Financials (Enterprise: SAP S/4HANA / OSS: Dolibarr|Odoo)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Portfolio Health (OSS: OpenProject PPM / Enterprise: SAP|Dynamics rollup)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Capabilities (edit me)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unsupported Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Capabilities (edit me)": {
-      "main": [[{ "node": "Respond N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Seal reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Resource Capacity (Enterprise: Dynamics 365 BC Jobs / OSS: TaskJuggler)": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Project Financials (Enterprise: SAP S/4HANA / OSS: Dolibarr|Odoo)": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Portfolio Health (OSS: OpenProject PPM / Enterprise: SAP|Dynamics rollup)": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "List Projects (Plane/OpenProject)": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "List Issues": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Create Issue": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Update Issue": {
-      "main": [[{ "node": "Normalize → N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize → N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Normalize → N8nActionResult": {
-      "main": [[{ "node": "Respond N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Seal reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Unsupported Action": {
-      "main": [[{ "node": "Respond N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Seal reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Drop (loop)": {
-      "main": [[{ "node": "Respond N8nActionResult", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Seal reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gateway auth": {
+      "main": [
+        [
+          {
+            "node": "Authentic?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authentic?": {
+      "main": [
+        [
+          {
+            "node": "Drop Loop? (origin != lastUpdatedBy)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject (unauthenticated)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seal reply": {
+      "main": [
+        [
+          {
+            "node": "Respond N8nActionResult",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   }
 }

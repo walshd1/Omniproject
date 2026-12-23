@@ -19,6 +19,10 @@ data:
   OTEL_METRIC_EXPORT_INTERVAL: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- if and .Values.ingress.enabled (not (hasKey .Values.config "TRUST_PROXY")) }}
+  # Behind the chart's Ingress (one hop): read the client IP / scheme / host from X-Forwarded-*.
+  TRUST_PROXY: "1"
+  {{- end }}
   {{- if .Values.persistence.enabled }}
   OMNI_CONFIG_DIR: {{ .Values.persistence.mountPath | quote }}
   {{- end }}

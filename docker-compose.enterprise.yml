@@ -49,6 +49,15 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL to the external https origin}
       # 0.2.0+: the broker endpoint is BROKER_URL (n8n by default).
       BROKER_URL: ${BROKER_URL:-http://n8n:5678/webhook/omniproject}
+      # Shared gateway↔broker key (REQUIRED). In production the gateway refuses to call a broker without
+      # it; with it, every request is sealed and signed, and the n8n workflows verify that before they
+      # do anything — so the webhook URL alone grants nothing. Same value on the n8n service below.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      # This profile publishes the shell on loopback only, for YOUR reverse proxy to front. One trusted
+      # hop: the client IP / scheme / host come from that proxy's X-Forwarded-* (else every request looks
+      # like it came from the proxy and per-IP login throttling is one shared bucket). Set TRUST_PROXY=0
+      # ONLY if you expose the port directly instead — then X-Forwarded-For is attacker-controlled.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       # ── BYO-SSO (required) ─────────────────────────────────────────────────
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:?set OIDC_ISSUER_URL (https) to your IdP}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
@@ -99,6 +108,12 @@ services:
       WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}
       # n8n prompts you to create an owner account on first run (the old
       # N8N_BASIC_AUTH_* env vars are deprecated/ignored on current n8n).
+      # ── Gateway authentication (see artifacts/n8n-blueprints/README.md) ─────
+      # The OmniProject workflows open + verify the gateway's sealed, signed requests in a Code node:
+      # they need the shared key, Node's crypto module, and (n8n 2.x) permission to read env vars.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       # ── BYO backend endpoints (passed through for workflows to consume) ─────
       # Point these at your existing systems; any backend n8n can reach works.
       PLANE_INSTANCE_URL: ${PLANE_INSTANCE_URL:-}

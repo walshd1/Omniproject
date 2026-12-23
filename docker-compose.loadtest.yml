@@ -52,6 +52,10 @@ services:
     environment:
       EXECUTIONS_MODE: queue
       QUEUE_BULL_REDIS_HOST: redis
+      # Gateway authentication in the OmniProject workflows (matches omni-shell's BROKER_PSK below).
+      BROKER_PSK: loadtest-not-a-secret-shared-broker-key
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: n8n-db
       DB_POSTGRESDB_USER: n8n
@@ -86,6 +90,10 @@ services:
     environment:
       EXECUTIONS_MODE: queue
       QUEUE_BULL_REDIS_HOST: redis
+      # Gateway authentication in the OmniProject workflows (matches omni-shell's BROKER_PSK below).
+      BROKER_PSK: loadtest-not-a-secret-shared-broker-key
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: n8n-db
       DB_POSTGRESDB_USER: n8n
@@ -119,6 +127,9 @@ services:
       NODE_ENV: production
       PORT: 5000
       SESSION_SECRET: loadtest-not-a-secret-change-me
+      # The gateway only calls a broker with the shared key set; the workflows only serve requests
+      # sealed + signed under it. Fixed, non-secret value: this is a disposable measurement rig.
+      BROKER_PSK: loadtest-not-a-secret-shared-broker-key
       # The broker hop under measurement (current env name; never N8N_WEBHOOK_URL):
       BROKER_URL: http://n8n:5678/webhook/omniproject
       # For horizontal gateway→n8n scale you can instead set a pool:

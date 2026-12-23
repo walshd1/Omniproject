@@ -18,6 +18,7 @@ export * from "./backend-manifest";
 export * from "./backend-catalogue";
 export * from "./key-format";
 export * from "./workflow-generator";
+export * from "./n8n-gateway-auth";
 export * from "./broker-catalogue";
 export * from "./output-catalogue";
 export * from "./notification-catalogue";

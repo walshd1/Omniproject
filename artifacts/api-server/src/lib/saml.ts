@@ -225,6 +225,10 @@ export interface SamlClaims {
   roles: string[];
   /** Authentication-strength assertion, if `SAML_ACR_ATTR` is configured (see SamlConfig.acrAttr). */
   acr?: string;
+  /** When the IdP says the user actually authenticated (epoch ms), from the SIGNED assertion's
+   *  `AuthnStatement/@AuthnInstant`. Absent when the assertion carries none. This — not the mere arrival
+   *  of a response — is what proves a step-up re-authentication happened (see {@link authnInstantOf}). */
+  authnInstant?: number;
 }
 
 /** Coerce a SAML attribute value (string | string[] | object) to its first string. */
@@ -248,7 +252,37 @@ function toStringArray(value: unknown): string[] {
 export interface SamlProfileLike {
   nameID?: unknown;
   attributes?: Record<string, unknown>;
+  /** node-saml: the parsed, signature-VERIFIED assertion (xml2js shape, namespace prefixes stripped). */
+  getAssertion?: () => unknown;
   [key: string]: unknown;
+}
+
+/**
+ * The most recent `AuthnInstant` in the VERIFIED assertion, as epoch ms — or null when there is none or
+ * it doesn't parse. Read from `profile.getAssertion()` (the signed assertion node-saml validated), never
+ * from the raw response, which may carry material no signature covers.
+ *
+ * Shape (checked against @node-saml/node-saml 5.2.0 with a signed round-trip):
+ *   getAssertion() → { Assertion: { AuthnStatement: [ { $: { AuthnInstant: "2026-…Z", SessionIndex } } ] } }
+ *
+ * Why it matters (audit SAML-1): a SAML response arriving for the right user only shows the IdP still
+ * vouches for them — an IdP with a live SSO session answers without challenging anyone. AuthnInstant is
+ * the IdP's signed statement of WHEN the user last proved who they are, the SAML analogue of OIDC's
+ * `auth_time`, and the only thing that distinguishes a re-authentication from a silent session reuse.
+ */
+export function authnInstantOf(profile: SamlProfileLike): number | null {
+  let parsed: unknown;
+  try { parsed = typeof profile.getAssertion === "function" ? profile.getAssertion() : null; } catch { return null; }
+  const statements = (parsed as { Assertion?: { AuthnStatement?: unknown } } | null)?.Assertion?.AuthnStatement;
+  if (!Array.isArray(statements)) return null;
+  let latest: number | null = null;
+  for (const st of statements) {
+    const raw = (st as { $?: { AuthnInstant?: unknown } } | null)?.$?.AuthnInstant;
+    if (typeof raw !== "string") continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
+  }
+  return latest;
 }
 
 /**
@@ -267,7 +301,12 @@ export function profileToClaims(profile: SamlProfileLike, cfg: SamlConfig): Saml
   const sub = firstString(profile.nameID) ?? email ?? "unknown";
   const roles = toStringArray(attr(cfg.groupsAttr));
   const acr = cfg.acrAttr ? firstString(attr(cfg.acrAttr)) : undefined;
-  return { sub, roles, ...(name ? { name } : {}), ...(email ? { email } : {}), ...(acr ? { acr } : {}) };
+  const authnInstant = authnInstantOf(profile);
+  return {
+    sub, roles,
+    ...(name ? { name } : {}), ...(email ? { email } : {}), ...(acr ? { acr } : {}),
+    ...(authnInstant !== null ? { authnInstant } : {}),
+  };
 }
 
 // ── Runtime-optional SAML provider (dynamic import; cached) ───────────────────────
@@ -279,50 +318,81 @@ interface SamlProvider {
   generateServiceProviderMetadata?(decryptionCert: string | null, signingCert: string | null): string | Promise<string>;
 }
 
-let providerPromise: Promise<SamlProvider | null> | null = null;
+type SamlCtor = new (opts: Record<string, unknown>) => SamlProvider;
 
-async function getProvider(): Promise<SamlProvider | null> {
+/** TEST-ONLY seam: the real library is a runtime-optional dependency that isn't installed in this repo,
+ *  so a test injects a stand-in constructor here to exercise our wiring (which options each instance is
+ *  built with, how a validated profile becomes claims). Null = load `@node-saml/node-saml`. */
+let samlCtorForTest: SamlCtor | null = null;
+/** Install (or clear, with null) the TEST-ONLY SAML constructor and drop any cached instances. */
+export function __setSamlCtorForTest(ctor: SamlCtor | null): void {
+  samlCtorForTest = ctor;
+  providers.clear();
+}
+
+/** One provider instance per request profile. node-saml takes `forceAuthn` as a CONSTRUCTOR option — an
+ *  `{ forceAuthn: true }` passed per call to `getAuthorizeUrlAsync` is silently ignored (only
+ *  `additionalParams` is read there; verified against 5.2.0) — so the step-up flow needs its own instance. */
+const providers = new Map<"login" | "stepup", Promise<SamlProvider | null>>();
+
+async function loadSamlCtor(): Promise<SamlCtor | null> {
+  if (samlCtorForTest) return samlCtorForTest;
+  return loadOptionalDependency<SamlCtor>(
+    "@node-saml/node-saml",
+    (mod) => {
+      const SamlClass = (mod as { SAML?: unknown } | null)?.SAML;
+      return typeof SamlClass === "function" ? (SamlClass as SamlCtor) : undefined;
+    },
+    "SAML is configured but '@node-saml/node-saml' is not installed — SAML SSO is UNAVAILABLE (OIDC/demo unaffected). Run: pnpm --filter @workspace/api-server add @node-saml/node-saml",
+  );
+}
+
+async function getProvider(kind: "login" | "stepup" = "login"): Promise<SamlProvider | null> {
   if (!samlConfig) return null;
-  providerPromise ??= (async () => {
-    const Ctor = await loadOptionalDependency<new (opts: Record<string, unknown>) => SamlProvider>(
-      "@node-saml/node-saml",
-      (mod) => {
-        const SamlClass = (mod as { SAML?: unknown } | null)?.SAML;
-        return typeof SamlClass === "function" ? (SamlClass as new (opts: Record<string, unknown>) => SamlProvider) : undefined;
-      },
-      "SAML is configured but '@node-saml/node-saml' is not installed — SAML SSO is UNAVAILABLE (OIDC/demo unaffected). Run: pnpm --filter @workspace/api-server add @node-saml/node-saml",
-    );
-    if (!Ctor) return null;
-    return new Ctor({
-      callbackUrl: samlConfig.callbackUrl,
-      entryPoint: samlConfig.entryPoint,
-      issuer: samlConfig.issuer,
-      idpCert: samlConfig.idpCert,
-      audience: samlConfig.audience,
-      // The assertion (which carries identity) MUST be signed; response signing is optional
-      // since many IdPs sign only the assertion. Operators can demand both via env.
-      wantAssertionsSigned: true,
-      wantAuthnResponseSigned: samlConfig.wantResponseSigned,
-      disableRequestedAuthnContext: true,
-      signatureAlgorithm: "sha256",
-      digestAlgorithm: "sha256",
-      // Replay protection (Redis-gated — see replayProtection): blocks unsolicited/replayed
-      // SAMLResponses via validateInResponseTo, but only when shared state is fleet-wide, so the
-      // stateless single-replica default and multi-replica-without-Redis never break SP login.
-      ...replayProtection(),
-    });
-  })();
-  return providerPromise;
+  const cfg = samlConfig;
+  let promise = providers.get(kind);
+  if (!promise) {
+    promise = (async () => {
+      const Ctor = await loadSamlCtor();
+      if (!Ctor) return null;
+      return new Ctor({
+        callbackUrl: cfg.callbackUrl,
+        entryPoint: cfg.entryPoint,
+        issuer: cfg.issuer,
+        idpCert: cfg.idpCert,
+        audience: cfg.audience,
+        // The assertion (which carries identity) MUST be signed; response signing is optional
+        // since many IdPs sign only the assertion. Operators can demand both via env.
+        wantAssertionsSigned: true,
+        wantAuthnResponseSigned: cfg.wantResponseSigned,
+        disableRequestedAuthnContext: true,
+        signatureAlgorithm: "sha256",
+        digestAlgorithm: "sha256",
+        // Step-up: the AuthnRequest carries ForceAuthn="true", so the IdP must re-challenge the user
+        // rather than answer from its existing SSO session.
+        ...(kind === "stepup" ? { forceAuthn: true } : {}),
+        // Replay protection (Redis-gated — see replayProtection): blocks unsolicited/replayed
+        // SAMLResponses via validateInResponseTo, but only when shared state is fleet-wide, so the
+        // stateless single-replica default and multi-replica-without-Redis never break SP login.
+        // Both instances share the same request-id cache (keyed in shared state), so the ACS — which
+        // validates on the login instance — recognises a request id the step-up instance issued.
+        ...replayProtection(),
+      });
+    })();
+    providers.set(kind, promise);
+  }
+  return promise;
 }
 
 /** The IdP redirect URL to begin SP-initiated login; `relayState` round-trips the returnTo.
  *  Null when SAML is unconfigured or the optional library isn't installed. */
 export async function samlLoginUrl(relayState: string, opts: { forceAuthn?: boolean } = {}): Promise<string | null> {
-  const provider = await getProvider();
-  if (!provider) return null;
   // forceAuthn drives a step-up re-authentication: the IdP must re-challenge the user rather than
-  // silently reuse its existing SSO session, so "step-up" is a genuine fresh auth, not one in name only.
-  return provider.getAuthorizeUrlAsync(relayState, undefined, opts.forceAuthn ? { forceAuthn: true } : {});
+  // silently reuse its existing SSO session. The request is only half of it — an IdP may ignore
+  // ForceAuthn — so the ACS also requires a fresh signed AuthnInstant before granting step-up.
+  const provider = await getProvider(opts.forceAuthn ? "stepup" : "login");
+  if (!provider) return null;
+  return provider.getAuthorizeUrlAsync(relayState, undefined, {});
 }
 
 /** Validate a base64 SAMLResponse from the ACS POST and return canonical claims, or null

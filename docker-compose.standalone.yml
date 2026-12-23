@@ -141,6 +141,14 @@ services:
       # 0.2.0+: the broker endpoint is BROKER_URL (n8n by default). Internal,
       # container-to-container over the bridge, so plain http to :5678 is fine.
       BROKER_URL: http://n8n:5678/webhook/omniproject
+      # Shared gateway↔broker key (REQUIRED). In production the gateway refuses to call a broker without
+      # it; with it, every request is sealed and signed, and the n8n workflows verify that before they
+      # do anything — so the webhook URL alone grants nothing. Same value on the n8n service below.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      # Behind Traefik (one hop): take the client IP / scheme / host from X-Forwarded-*. Without this
+      # every request appears to come from the proxy, so per-IP login throttling collapses into one
+      # shared bucket. Only correct BECAUSE nothing reaches this container except through Traefik.
+      TRUST_PROXY: 1
       # Single issuer hostname for browser AND backend (see split-horizon note).
       OIDC_ISSUER_URL: https://authentik.local/application/o/omniproject/
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-omniproject}
@@ -214,6 +222,12 @@ services:
       DB_TYPE: sqlite
       # n8n prompts you to create an owner account on first run (the old
       # N8N_BASIC_AUTH_* env vars are deprecated/ignored on current n8n).
+      # ── Gateway authentication (see artifacts/n8n-blueprints/README.md) ─────
+      # The OmniProject workflows open + verify the gateway's sealed, signed requests in a Code node:
+      # they need the shared key, Node's crypto module, and (n8n 2.x) permission to read env vars.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
     volumes:
       - n8n_data:/home/node/.n8n
     labels:
