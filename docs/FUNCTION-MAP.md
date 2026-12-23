@@ -5895,7 +5895,7 @@ Gateway authentication for n8n workflows (audit WEBHOOK-1).
 | --- | --- |
 | `gatewayAuthJs` | The `Gateway auth` Code node (Run Once for All Items). |
 | `sealReplyJs` | The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways. |
-| `withGatewayAuth` | Put gateway authentication around a workflow: every Webhook trigger is followed by `Gateway auth → Authentic?` (false → a 401 `Reject`), every Respond-to-Webhook node is preceded by `Seal reply`, and lookups of the raw webhook item are pointed at the opened envelope. |
+| `withGatewayAuth` | Put gateway authentication around a workflow: every Webhook trigger is followed by `Gateway auth → Authentic?` (false → a 401 `Reject`) and then a `Verify probe?` that answers the Configurator's dry run with a no-op, every Respond-to-Webhook node is preceded by `Seal reply`, and lookups of the raw webhook item are pointed at the opened envelope. |
 
 ### `lib/backend-catalogue/src/notification-catalogue.ts`
 
@@ -6869,6 +6869,10 @@ verify-backend — live flagship-backend certification runner.
 ### `scripts/src/verify-broker-contract.ts`
 
 verify-broker-contract.ts
+
+### `scripts/src/verify-n8n-live.ts`
+
+verify-n8n-live — prove the gateway-authentication gate against a REAL, running n8n.
 
 ### `scripts/src/verify-plane.ts`
 

@@ -207,7 +207,7 @@ services:
 
   # ── n8n (the bundled reference broker) ──────────────────────────────────────
   n8n:
-    image: n8nio/n8n:1.123.61   # pinned for reproducibility; 2.x exists but is unverified against the bundled blueprint
+    image: n8nio/n8n:1.123.61   # pinned for reproducibility; 2.x passes the n8n-live gateway-auth check in CI (2.49.9) but is otherwise unexercised and needs >= 1g memory
     container_name: omni-n8n
     security_opt:
       - no-new-privileges:true

@@ -36,10 +36,11 @@ Verify** probes your live n8n per action and shows a green/red checklist.
 
 A webhook URL is not a credential — it shows up in compose files, the n8n editor, logs and
 browser devtools. So every workflow in this folder, generated or hand-maintained, starts with the
-same three nodes and serves **only** requests the gateway sealed and signed:
+same head and serves **only** requests the gateway sealed and signed:
 
 ```
-Webhook → Gateway auth → Authentic? ─ true ─→ (the workflow) → Seal reply → Respond
+Webhook → Gateway auth → Authentic? ─ true ─→ Verify probe? ─ false → (the workflow) → Seal reply → Respond
+                                    │                       └ true  → Verify ACK → Seal reply → Respond
                                     └ false → Reject (unauthenticated)  401
 ```
 
@@ -47,8 +48,16 @@ Webhook → Gateway auth → Authentic? ─ true ─→ (the workflow) → Seal 
   `X-Omni-Sig` signature (per-session key where the request carries a session binding), a 5-minute
   freshness window and a one-time nonce. Anything else — plaintext, a wrong key, a tampered body, a
   replay, a stale timestamp, a stripped signature — is answered `401` before any backend node runs.
-  The Configurator's `{ "verify": true }` probe is sealed but unsigned; it is accepted because it
-  reaches only the no-op verify branch.
+- **Verify probe?** answers the Configurator's `{ "verify": true }` dry run with a no-op
+  acknowledgement. A probe is sealed but, by protocol, unsigned, so it must never run an action: the
+  node sits directly after the gate in **every** workflow (hand-maintained ones included) and branches
+  on the gate's own decision, so "may skip the signature" and "gets only the no-op" are the same set
+  of requests.
+- It also hands the workflow the **signed-in user's credential**. The gateway forwards it once, inside
+  the seal (`auth`); the node exposes it as `headers.authorization` and, when the payload carries no
+  token of its own, as `payload.userContext.token` — so
+  `Bearer {{ $json.body.payload.userContext.token }}` works on reads as well as writes. A cleartext
+  `Authorization` header on a sealed request is never used: the signature does not cover it.
 - **Seal reply** encrypts the workflow's answer under the same key, so the gateway knows the reply
   came from a key holder.
 - The nodes are added by `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) and the
@@ -67,6 +76,19 @@ Missing any of them, the workflow refuses every request and the `401` message na
 For local experiments only, `OMNI_BROKER_ALLOW_UNSIGNED=true` on the n8n host accepts plaintext
 requests when no key is set — never set it on a reachable instance. If you rotate the gateway's
 broker key version, set `OMNI_BROKER_KEY_VERSION` on n8n to match (default `1`).
+
+**Checked against a real n8n.** `scripts/ci/n8n-live.sh` starts the n8n service from a shipped
+compose file, imports a generated workflow with n8n's CLI, activates it and drives the production
+webhook with the real gateway client and a fixture backend: outsiders are refused, the gateway is
+served end to end, and a captured request cannot be replayed, altered or re-signed. CI runs it on
+every pull request against the pinned n8n image and an n8n 2.x image; run it yourself with Docker
+and pnpm (`N8N_LIVE_IMAGE=n8nio/n8n:<tag>` to try another n8n version). n8n 2.x needs about 1 GB
+of memory to start — more than the slim profile's 512 MB limit — so add `N8N_LIVE_MEM=1g` for it,
+and raise the limit if you move a deployment to 2.x.
+
+Importing without the editor (`n8n import:workflow`, or the n8n API) works: each Webhook node carries
+a `webhookId`, which is what makes n8n serve it at `/webhook/<path>` rather than
+`/webhook/<workflow id>/webhook/<path>`.
 
 Limits worth knowing:
 

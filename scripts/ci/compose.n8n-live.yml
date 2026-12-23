@@ -1,0 +1,16 @@
+# Overlay for the `n8n-live` check (scripts/ci/n8n-live.sh) — NOT a deployment file.
+#
+# It is layered on a shipped compose file so the check runs the SAME pinned n8n image with the SAME
+# gateway-authentication settings that file ships (BROKER_PSK, NODE_FUNCTION_ALLOW_BUILTIN,
+# N8N_BLOCK_ENV_ACCESS_IN_NODE). It adds only what a test needs: where the workflow's backend lives
+# (a fixture the verifier starts on the host), a route from the container to the host, and logs
+# detailed enough to diagnose a failed workflow execution.
+services:
+  n8n:
+    environment:
+      OPENPROJECT_INSTANCE_URL: http://host.docker.internal:${MOCK_BACKEND_PORT:-18080}
+      N8N_LOG_LEVEL: debug
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
