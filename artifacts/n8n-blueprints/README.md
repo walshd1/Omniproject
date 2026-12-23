@@ -82,7 +82,9 @@ compose file, imports a generated workflow with n8n's CLI, activates it and driv
 webhook with the real gateway client and a fixture backend: outsiders are refused, the gateway is
 served end to end, and a captured request cannot be replayed, altered or re-signed. CI runs it on
 every pull request against the pinned n8n image and an n8n 2.x image; run it yourself with Docker
-and pnpm (`N8N_LIVE_IMAGE=n8nio/n8n:<tag>` to try another n8n version).
+and pnpm (`N8N_LIVE_IMAGE=n8nio/n8n:<tag>` to try another n8n version). n8n 2.x needs about 1 GB
+of memory to start — more than the slim profile's 512 MB limit — so add `N8N_LIVE_MEM=1g` for it,
+and raise the limit if you move a deployment to 2.x.
 
 Importing without the editor (`n8n import:workflow`, or the n8n API) works: each Webhook node carries
 a `webhookId`, which is what makes n8n serve it at `/webhook/<path>` rather than

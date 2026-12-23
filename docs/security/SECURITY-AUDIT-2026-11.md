@@ -169,8 +169,10 @@ follow-ups (2026-12)** — each entry below records what changed and what still 
     write are served end to end with sealed replies and the user's own token reaching the backend; a
     captured request cannot be replayed (the nonce survives across executions in n8n's static data),
     altered, re-signed or sent late. The CI job `n8n-live` runs it on every pull request against the
-    n8n container image the compose files pin and against an n8n 2.x image. It was developed and first
-    passed against n8n 1.123.61 and 2.49.9 installed from npm, where a host missing `BROKER_PSK`,
+    n8n container image the compose files pin (`n8nio/n8n:1.123.61`) and against `n8nio/n8n:2.49.9`;
+    both pass. n8n 2.x needs a 1 GB memory limit to start (under the slim profile's 512 MB it runs out
+    of heap), so that leg raises it. The check was developed against the same two versions installed
+    from npm, where a host missing `BROKER_PSK`,
     `NODE_FUNCTION_ALLOW_BUILTIN=crypto` or (2.x) `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` was also
     confirmed to answer `401` naming the setting.
   - **Running it found three defects the stand-in tests could not**, all fixed:
