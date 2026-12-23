@@ -14,6 +14,13 @@ import { parse } from "yaml";
  *   3. Production-intent compose files (standalone/enterprise/slim) run the gateway hardened:
  *      no-new-privileges, cap_drop ALL, read_only — matching the stateless posture.
  *   4. Traefik never exposes its dashboard via the insecure API (`--api.insecure`).
+ *   5. Production-intent files wire the broker hop for AUTHENTICATED use (audit WEBHOOK-1): a gateway
+ *      that points at a broker carries `BROKER_PSK`, and every n8n service carries the same key plus
+ *      `NODE_FUNCTION_ALLOW_BUILTIN` including `crypto` — without them the workflows' gateway
+ *      authentication refuses everything (or, worse, somebody "fixes" that by turning it off).
+ *   6. A gateway deployed behind a bundled reverse proxy (a Traefik service in the same file) sets
+ *      `TRUST_PROXY`, so the client IP is the client's and per-IP login throttling is per client
+ *      (audit TRUST_PROXY).
  *
  * Pure + exported so the unit test drives the same checker over fixtures. Run in CI (verify job);
  * the deploy-lint job additionally runs `docker compose config` for syntax/interpolation.
@@ -30,7 +37,22 @@ interface ComposeService {
   cap_drop?: string[];
   read_only?: boolean;
   command?: unknown;
+  environment?: unknown;
 }
+
+/** A service's environment as a name → value map (map form or `KEY=value` list form). */
+function envOf(svc: ComposeService): Record<string, string> {
+  const env = svc.environment;
+  if (Array.isArray(env)) {
+    return Object.fromEntries(env.filter((e): e is string => typeof e === "string").map((e) => {
+      const i = e.indexOf("=");
+      return i === -1 ? [e, ""] : [e.slice(0, i), e.slice(i + 1)];
+    }));
+  }
+  if (env && typeof env === "object") return Object.fromEntries(Object.entries(env as Record<string, unknown>).map(([k, v]) => [k, v == null ? "" : String(v)]));
+  return {};
+}
+const isSet = (v: string | undefined): boolean => !!v && v.trim() !== "";
 interface ComposeDoc { services?: Record<string, ComposeService> }
 
 /** An image reference is pinned when it has an explicit tag (not `latest`) or a digest. */
@@ -91,6 +113,26 @@ export function auditComposeDoc(file: string, doc: ComposeDoc, opts: { prod: boo
       }
       if (gateway.read_only !== true) {
         issues.push({ file, service: gwName, message: "gateway is not read_only in a production compose (stateless posture)" });
+      }
+      const gwEnv = envOf(gateway);
+      // (5) An authenticated broker hop.
+      if (isSet(gwEnv["BROKER_URL"]) && !isSet(gwEnv["BROKER_PSK"])) {
+        issues.push({ file, service: gwName, message: "gateway points at a broker (BROKER_URL) but sets no BROKER_PSK — in production it will refuse every broker call, and the workflows cannot authenticate it" });
+      }
+      for (const [name, svc] of Object.entries(services)) {
+        if (!/(^|\/)n8nio\/n8n[:@]/.test(svc.image ?? "")) continue; // n8n main and workers alike
+        const env = envOf(svc);
+        if (!isSet(env["BROKER_PSK"])) {
+          issues.push({ file, service: name, message: "n8n service sets no BROKER_PSK — the OmniProject workflows authenticate the gateway with it and refuse every request without it" });
+        }
+        if (!(env["NODE_FUNCTION_ALLOW_BUILTIN"] ?? "").split(",").map((m) => m.trim()).some((m) => m === "crypto" || m === "*")) {
+          issues.push({ file, service: name, message: "n8n service does not allow the crypto module (NODE_FUNCTION_ALLOW_BUILTIN=crypto) — the workflows' gateway authentication cannot run" });
+        }
+      }
+      // (6) Behind a bundled reverse proxy ⇒ trust exactly that proxy.
+      const behindTraefik = Object.values(services).some((svc) => /(^|\/)traefik[:@]/.test(svc.image ?? ""));
+      if (behindTraefik && !isSet(gwEnv["TRUST_PROXY"])) {
+        issues.push({ file, service: gwName, message: "gateway sits behind the bundled Traefik but sets no TRUST_PROXY — every client shares the proxy's IP, so per-IP login throttling is one global bucket" });
       }
     } else {
       // Neither known gateway service name resolved: the hardening checks above would silently

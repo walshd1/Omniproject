@@ -211,3 +211,32 @@ test("flags SMTP_URL / REDIS_URL pointed at the link-local/metadata range (criti
     assert.equal(securityFindings(env).find((x) => x.id === "egress-host-metadata"), undefined, `${JSON.stringify(env)} must not flag`);
   }
 });
+
+// ── Audit SAML-2: the replay posture of a SAML deployment is surfaced ──
+const SAML_PROD = {
+  NODE_ENV: "production", PUBLIC_URL: "https://omni.example.com", SESSION_SECRET: "x".repeat(40),
+  SAML_IDP_ENTRY_POINT: "https://idp/sso", SAML_IDP_CERT: "-----BEGIN CERTIFICATE-----x-----END CERTIFICATE-----",
+  SAML_CALLBACK_URL: "https://omni.example.com/api/auth/saml/callback",
+};
+const ids = (env: Record<string, string>): string[] => securityFindings(env).map((f) => f.id);
+
+test("SAML-2: a single-replica SAML deploy is told that unsolicited responses are accepted", () => {
+  const f = securityFindings(SAML_PROD).find((x) => x.id === "saml-replay-not-strict");
+  assert.ok(f && f.severity === "info");
+  assert.match(f.message, /SAML_STRICT_REPLAY=1/);
+});
+
+test("SAML-2: strict mode, or a declared Redis fleet, clears the notice", () => {
+  assert.equal(ids({ ...SAML_PROD, SAML_STRICT_REPLAY: "1" }).some((i) => i.startsWith("saml-replay")), false);
+  assert.equal(ids({ ...SAML_PROD, REDIS_URL: "redis://cache:6379" }).some((i) => i.startsWith("saml-replay")), false);
+});
+
+test("SAML-2: forcing replay protection OFF is a warning, not a notice", () => {
+  const f = securityFindings({ ...SAML_PROD, SAML_STRICT_REPLAY: "0" }).find((x) => x.id === "saml-replay-off");
+  assert.ok(f && f.severity === "warn");
+  assert.equal(ids({ ...SAML_PROD, SAML_STRICT_REPLAY: "0" }).includes("saml-replay-not-strict"), false);
+});
+
+test("SAML-2: a deployment without SAML never sees a SAML replay finding", () => {
+  assert.equal(ids({ NODE_ENV: "production", OIDC_ISSUER_URL: "https://idp", OIDC_CLIENT_ID: "a", OIDC_CLIENT_SECRET: "b" }).some((i) => i.startsWith("saml-replay")), false);
+});

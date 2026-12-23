@@ -3542,6 +3542,7 @@ Per-country / per-region data-residency POLICY — the declarative form of the r
 | `validateResidencyPolicy` | Validate an untrusted value as a residency policy. |
 | `residencyPolicyState` | Load + validate the policy from `DATA_RESIDENCY_POLICY` (a JSON string), memoised by raw text so the hot broker/egress paths don't re-parse. |
 | `policyRegionForUrl` | The declared region for a backend URL under a policy (longest matching `backends` prefix wins). |
+| `urlHasPrefix` | Does `url` sit under the URL prefix `prefix`? Compared on PARSED URLs, never raw strings (audit F2): the origins must be identical — scheme, host and port — and the prefix's path must be a whole-segment prefix of the URL's path. |
 | `policyAllowedRegions` | The allowed region codes as a set (the deployment's `allowed` list). |
 | `policyEgressAllowed` | Is egress to `host` permitted under the policy? Allowed iff the host matches an egress pattern of an ALLOWED region, OR is the host of one of that region's own declared backends (a region may always reach the broker it is pinned to, so operators needn't restate it). |
 
@@ -3714,7 +3715,9 @@ How long a pending SP-initiated AuthnRequest id stays valid for InResponseTo mat
 | `isSamlConfigured` | Is SAML SSO configured? (entry point + IdP cert + an ACS callback URL are all present.) |
 | `samlConfigStatusFrom` | Compute the SAML config status from an arbitrary env (pure — the testable core). |
 | `samlConfigStatus` | The SAML config status for the running process (diagnostics + the /auth/me surface). |
+| `authnInstantOf` | The most recent `AuthnInstant` in the VERIFIED assertion, as epoch ms — or null when there is none or it doesn't parse. |
 | `profileToClaims` | Map a validated SAML assertion profile onto canonical claims. |
+| `__setSamlCtorForTest` | Install (or clear, with null) the TEST-ONLY SAML constructor and drop any cached instances. |
 | `samlLoginUrl` | The IdP redirect URL to begin SP-initiated login; `relayState` round-trips the returnTo. |
 | `validateSamlResponse` | Validate a base64 SAMLResponse from the ACS POST and return canonical claims, or null (unconfigured / library absent). |
 | `samlMetadata` | The SP metadata XML (so an IdP admin can configure the integration), or null. |
@@ -4132,6 +4135,9 @@ Step-up (re-authentication) for the highest-risk actions (security item D).
 | `reauthMethodFor` | How a session that failed {@link reauthFresh} can satisfy it — tells the SPA which prompt to show. |
 | `enrolmentReauthDenial` | The denial body for a stale enrolment attempt, or null when the caller may proceed. |
 | `requireStepUp` | Middleware: require a fresh step-up. |
+| `idpReauthEvidence` | Classify an IdP-asserted authentication time (epoch ms) against the step-up window. |
+| `stepUpEarned` | Does a provider round-trip earn step-up freshness, given what the IdP said about when the user authenticated? `fresh` always does and `stale` never does. |
+| `sessionAuthAt` | The `authAt` to stamp on a session being established: the IdP's own authentication time when it gives one (never later than now), else now. |
 
 ### `artifacts/api-server/src/lib/storage-target-authz.ts`
 
@@ -5880,6 +5886,16 @@ MULTI-CURRENCY EAC / ETC — the plan-layer cost forecast when a programme's cos
 | Function | What it does |
 | --- | --- |
 | `computeMultiCurrencyEvm` | Convert mixed-currency EVM measures to a single base currency and compute EAC/ETC/VAC on the totals. |
+
+### `lib/backend-catalogue/src/n8n-gateway-auth.ts`
+
+Gateway authentication for n8n workflows (audit WEBHOOK-1).
+
+| Function | What it does |
+| --- | --- |
+| `gatewayAuthJs` | The `Gateway auth` Code node (Run Once for All Items). |
+| `sealReplyJs` | The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways. |
+| `withGatewayAuth` | Put gateway authentication around a workflow: every Webhook trigger is followed by `Gateway auth → Authentic?` (false → a 401 `Reject`), every Respond-to-Webhook node is preceded by `Seal reply`, and lookups of the raw webhook item are pointed at the opened envelope. |
 
 ### `lib/backend-catalogue/src/notification-catalogue.ts`
 

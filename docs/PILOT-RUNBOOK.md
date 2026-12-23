@@ -46,7 +46,7 @@ echo "127.0.0.1 app.local n8n.local authentik.local ollama.local traefik.local" 
 
 # 3. Secrets (compose fails fast if any are missing)
 cp .env.example .env
-#   set: OIDC_CLIENT_SECRET, SESSION_SECRET, AUTHENTIK_PG_PASSWORD,
+#   set: OIDC_CLIENT_SECRET, SESSION_SECRET, BROKER_PSK (openssl rand -hex 32), AUTHENTIK_PG_PASSWORD,
 #        AUTHENTIK_SECRET_KEY (50+ chars), TRAEFIK_DASHBOARD_AUTH (htpasswd bcrypt; $ → $$)
 #   optional: SETTINGS_PRESET=enterprise-pmo   (default demo-trial; presets in deploy/presets/)
 

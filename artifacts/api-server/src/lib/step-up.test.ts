@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { stepUpFresh, stepUpWindowMs, reauthFresh, reauthMethodFor } from "./step-up";
+import { stepUpFresh, stepUpWindowMs, reauthFresh, reauthMethodFor, idpReauthEvidence, stepUpEarned, sessionAuthAt, IDP_CLOCK_SKEW_MS } from "./step-up";
 
 /**
  * Step-up freshness window: a sensitive action requires a recent re-auth stamp.
@@ -79,4 +79,44 @@ test("a password re-check is NOT a step-up: reauthAt never satisfies stepUpFresh
 test("reauthMethodFor: local sessions re-enter a password, everything else steps up through its provider", () => {
   assert.equal(reauthMethodFor({ local: true }), "password");
   assert.equal(reauthMethodFor({}), "step_up");
+});
+
+/**
+ * What the identity provider says about WHEN the user authenticated (audit SAML-1).
+ */
+test("idpReauthEvidence: fresh inside the window, stale outside it, absent when the IdP says nothing", () => {
+  const now = 50_000_000;
+  assert.equal(idpReauthEvidence(now - 30_000, now), "fresh");
+  assert.equal(idpReauthEvidence(now - 6 * 60_000, now), "stale");
+  for (const nothing of [null, undefined, Number.NaN, 0, -5]) assert.equal(idpReauthEvidence(nothing, now), "absent");
+});
+
+test("idpReauthEvidence: small clock skew is tolerated, an implausible future time is not", () => {
+  const now = 50_000_000;
+  assert.equal(idpReauthEvidence(now + IDP_CLOCK_SKEW_MS - 1, now), "fresh");
+  assert.equal(idpReauthEvidence(now + 10 * 60_000, now), "stale");
+});
+
+test("idpReauthEvidence follows STEP_UP_MINUTES", () => {
+  process.env["STEP_UP_MINUTES"] = "1";
+  assert.equal(idpReauthEvidence(1_000_000 - 90_000, 1_000_000), "stale");
+});
+
+test("sessionAuthAt records the IdP's authentication time, never later than now, else now", () => {
+  const now = 50_000_000;
+  assert.equal(sessionAuthAt(now, now - 3 * 60 * 60_000), now - 3 * 60 * 60_000, "an hours-old SSO session is recorded as hours old");
+  assert.equal(sessionAuthAt(now, now + 60_000), now, "a future time can't make a session look fresher than now");
+  for (const nothing of [null, undefined, Number.NaN, 0, -1]) assert.equal(sessionAuthAt(now, nothing), now);
+  // …and that recorded time is what the enrolment gate reads.
+  assert.equal(reauthFresh({ authAt: sessionAuthAt(now, now - 3 * 60 * 60_000) }, now), false);
+  assert.equal(reauthFresh({ authAt: sessionAuthAt(now, now - 20_000) }, now), true);
+});
+
+test("stepUpEarned: proof always wins, contradiction always loses, silence depends on the protocol", () => {
+  for (const requireProof of [true, false]) {
+    assert.equal(stepUpEarned("fresh", { requireProof }), true);
+    assert.equal(stepUpEarned("stale", { requireProof }), false, "an IdP saying the login is old is never overridden");
+  }
+  assert.equal(stepUpEarned("absent", { requireProof: true }), false, "OIDC / SAML / strict OAuth2: no statement, no step-up");
+  assert.equal(stepUpEarned("absent", { requireProof: false }), true, "default OAuth2: the same-user round-trip is accepted");
 });

@@ -73,7 +73,7 @@ const CASES: GenCase[] = [
     script: "src/gen-vendors.ts",
     outputs: [`${BC}/vendors.generated.ts`, `${BC}/vendor-schemas.generated.ts`],
   },
-  { name: "gen-workflow-blueprints", script: "src/gen-workflow-blueprints.ts", outputs: ["artifacts/n8n-blueprints/generated"] },
+  { name: "gen-workflow-blueprints", script: "src/gen-workflow-blueprints.ts", outputs: ["artifacts/n8n-blueprints/generated", "artifacts/n8n-blueprints/omniproject-core-sync.json", "artifacts/n8n-blueprints/omniproject-time-travel.json"] },
   { name: "gen-views", script: "src/gen-views.ts", outputs: [`${BC}/views.generated.ts`] },
   { name: "gen-notification-routes", script: "src/gen-notification-routes.ts", outputs: [`${BC}/notification-routes.generated.ts`] },
   { name: "gen-fields", script: "src/gen-fields.ts", outputs: [`${BC}/fields.generated.ts`] },

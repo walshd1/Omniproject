@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   validateResidencyPolicy, residencyPolicyState, policyRegionForUrl,
-  policyAllowedRegions, policyEgressAllowed, type ResidencyPolicy,
+  policyAllowedRegions, policyEgressAllowed, urlHasPrefix, type ResidencyPolicy,
 } from "./residency-policy";
 import { ValidationError } from "./validate";
 
@@ -72,4 +72,27 @@ test("residencyPolicyState: unset ⇒ inert, valid ⇒ policy, malformed ⇒ err
   const bad = residencyPolicyState({ DATA_RESIDENCY_POLICY: "{not json" } as NodeJS.ProcessEnv);
   assert.equal(bad.policy, null);
   assert.ok(bad.error);
+});
+
+// ── Audit F2: backend prefixes match on the parsed origin + whole path segments ──
+test("F2: policyRegionForUrl does not tag a look-alike host with a declared region", () => {
+  const p = validateResidencyPolicy(GOOD);
+  assert.equal(policyRegionForUrl(p, "https://eu.n8n.example/webhook/omni"), "eu");
+  assert.equal(policyRegionForUrl(p, "https://eu.n8n.example.attacker.net/webhook/omni"), null);
+  assert.equal(policyRegionForUrl(p, "https://eu.n8n.example@evil.example/"), null);
+  assert.equal(policyRegionForUrl(p, "https://eu.n8n.example:8443/"), null);
+});
+
+test("urlHasPrefix: same origin and a whole-segment path prefix", () => {
+  assert.equal(urlHasPrefix("https://a.example/x/y", "https://a.example"), true);
+  assert.equal(urlHasPrefix("https://a.example/x/y", "https://a.example/"), true);
+  assert.equal(urlHasPrefix("https://a.example/x/y", "https://a.example/x"), true);
+  assert.equal(urlHasPrefix("https://a.example/x", "https://a.example/x/"), true);
+  assert.equal(urlHasPrefix("https://a.example/xy", "https://a.example/x"), false);
+  assert.equal(urlHasPrefix("https://a.example.evil/x", "https://a.example"), false);
+  assert.equal(urlHasPrefix("http://a.example/x", "https://a.example"), false);
+  assert.equal(urlHasPrefix("https://A.EXAMPLE:443/x", "https://a.example"), true); // host case + default port normalise
+  assert.equal(urlHasPrefix("nope", "https://a.example"), false);
+  assert.equal(urlHasPrefix("https://a.example/x", "a.example"), false);
+  assert.equal(urlHasPrefix("file:///etc/passwd", "file:///etc"), false); // opaque origins never match
 });

@@ -167,7 +167,7 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | POST | `/api/auth/local/reauth` | — | Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path. |
 | POST | `/api/auth/passkey/step-up/challenge` | — | — |
 | POST | `/api/auth/passkey/step-up` | — | — |
-| POST | `/api/auth/logout` | — | POST /api/auth/logout |
+| POST | `/api/auth/logout` | — | session still clears cookies and succeeds — logout must never fail. |
 | POST | `/api/auth/step-up` | — | — |
 | GET | `/api/auth/providers` | — | branded "Sign in with <label>" button per provider. |
 | GET | `/api/auth/step-up` | — | cookie). |

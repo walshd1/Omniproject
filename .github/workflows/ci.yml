@@ -71,9 +71,14 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Only next may open a PR into main
+        # The head branch NAME is chosen by whoever opens the PR, so it reaches the shell as data
+        # (an env var), never spliced into the script text — a branch named `"; curl … #` is just a
+        # string that isn't "next".
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          if [ "${{ github.head_ref }}" != "next" ]; then
-            echo "::error::main only accepts promotions from 'next'. Head branch was '${{ github.head_ref }}'. Open your PR against 'next', not 'main'."
+          if [ "$HEAD_REF" != "next" ]; then
+            echo "::error::main only accepts promotions from 'next'. Head branch was '$HEAD_REF'. Open your PR against 'next', not 'main'."
             exit 1
           fi
           echo "OK: PR head is 'next'."
@@ -342,9 +347,11 @@ jobs:
       - name: Verify the n8n example blueprints are in sync with the generator + vendor JSON
         run: |
           pnpm --filter @workspace/scripts run gen-workflow-blueprints
-          if ! git diff --quiet -- artifacts/n8n-blueprints/generated; then
-            echo "::error::n8n example blueprints are out of date. Run 'pnpm --filter @workspace/scripts run gen-n8n-blueprints' and commit the result."
-            git --no-pager diff --stat -- artifacts/n8n-blueprints/generated
+          # The whole directory: the generated examples AND the hand-maintained blueprints, whose
+          # gateway-authentication head is refreshed by the same script (audit WEBHOOK-1).
+          if ! git diff --quiet -- artifacts/n8n-blueprints; then
+            echo "::error::n8n blueprints are out of date. Run 'pnpm --filter @workspace/scripts run gen-workflow-blueprints' and commit the result."
+            git --no-pager diff --stat -- artifacts/n8n-blueprints
             exit 1
           fi
 
@@ -580,6 +587,7 @@ jobs:
         # doesn't abort. Exported in the shell, so no .env "$$" escaping applies.
         env:
           SESSION_SECRET: ci-dummy
+          BROKER_PSK: ci-dummy-ci-dummy-ci-dummy
           OIDC_CLIENT_ID: ci-dummy
           OIDC_CLIENT_SECRET: ci-dummy
           OIDC_ISSUER_URL: https://idp.example.com
@@ -597,10 +605,10 @@ jobs:
 
       - name: Lint k8s manifest (kubeconform)
         env:
-          # Pin the immutable SHA-256 for full supply-chain protection (from the release's CHECKSUMS).
-          # Empty ⇒ fetch-verified falls back to the release-published checksums file (corruption guard)
-          # and warns. Fill this to upgrade to a hard pin — see scripts/ci/fetch-verified.sh.
-          KUBECONFORM_SHA256: ""
+          # HARD PIN: the SHA-256 of kubeconform v0.6.7 linux-amd64, committed here so a re-published or
+          # tampered release asset fails the job (the release's own CHECKSUMS file would be replaced
+          # along with it). Bumping the version below means updating this digest — a mismatch fails closed.
+          KUBECONFORM_SHA256: "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73"
         run: |
           bash scripts/ci/fetch-verified.sh \
             --url https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
@@ -681,10 +689,10 @@ jobs:
       # scan error, consistent with the dependency-scan gate.
       - name: Install Trivy (checksum-verified)
         env:
-          # Pin the immutable SHA-256 (from the release CHECKSUMS) for full supply-chain protection.
-          # Empty ⇒ fetch-verified falls back to the release-published checksums file and warns; fill this
-          # to upgrade to a hard pin — see scripts/ci/fetch-verified.sh.
-          TRIVY_SHA256: ""
+          # HARD PIN: the SHA-256 of trivy 0.72.0 Linux-64bit, committed here so a re-published or tampered
+          # release asset fails the job (its same-origin checksums file would be replaced along with it).
+          # Bumping `ver` below means updating this digest — a mismatch fails closed.
+          TRIVY_SHA256: "bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea"
         run: |
           ver="0.72.0"
           bash scripts/ci/fetch-verified.sh \
@@ -795,10 +803,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install gitleaks
         env:
-          # Pin the immutable SHA-256 for full supply-chain protection (from the release checksums).
-          # Empty ⇒ fetch-verified falls back to the release-published checksums file (corruption guard)
-          # and warns. Fill this to upgrade to a hard pin — see scripts/ci/fetch-verified.sh.
-          GITLEAKS_SHA256: ""
+          # HARD PIN: the SHA-256 of gitleaks 8.21.2 linux_x64, committed here so a re-published or
+          # tampered release asset fails the job (its same-origin checksums file would be replaced along
+          # with it). Bumping the version below means updating this digest — a mismatch fails closed.
+          GITLEAKS_SHA256: "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba"
         run: |
           bash scripts/ci/fetch-verified.sh \
             --url https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \

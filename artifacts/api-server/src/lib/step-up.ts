@@ -101,3 +101,46 @@ export function requireStepUp(req: Request, res: Response, next: NextFunction): 
   }
   next();
 }
+
+// ── What the identity provider says about WHEN the user authenticated ───────────────────────────────
+// A response arriving from an IdP for the right user only shows the IdP still vouches for them: one with
+// a live SSO session answers without challenging anyone. The IdP's own signed statement of when the user
+// last proved who they are — OIDC `auth_time`, SAML `AuthnInstant` — is the only thing that tells a real
+// re-authentication from a silent session reuse (audit SAML-1).
+
+/** Tolerated clock skew between an IdP and this gateway when judging its authentication time. */
+export const IDP_CLOCK_SKEW_MS = 60_000;
+
+/** `fresh`: the IdP says the user authenticated inside the step-up window. `stale`: it says they did
+ *  not (or names an implausible future time). `absent`: it says nothing either way. */
+export type ReauthEvidence = "fresh" | "stale" | "absent";
+
+/** Classify an IdP-asserted authentication time (epoch ms) against the step-up window. */
+export function idpReauthEvidence(idpAuthAt: number | null | undefined, now: number): ReauthEvidence {
+  if (typeof idpAuthAt !== "number" || !Number.isFinite(idpAuthAt) || idpAuthAt <= 0) return "absent";
+  return idpAuthAt <= now + IDP_CLOCK_SKEW_MS && now - idpAuthAt < stepUpWindowMs() ? "fresh" : "stale";
+}
+
+/**
+ * Does a provider round-trip earn step-up freshness, given what the IdP said about when the user
+ * authenticated? `fresh` always does and `stale` never does. `absent` — no statement either way — earns it
+ * only when the caller does not `requireProof`:
+ *  - OIDC and SAML REQUIRE proof: both protocols have a standard signed statement (`auth_time`,
+ *    `AuthnInstant`), so an IdP that omits it after being asked to re-authenticate gets no step-up.
+ *  - Plain OAuth 2.0 has no such statement, so by default the same-user round-trip is accepted; setting
+ *    `OAUTH2_STEP_UP_STRICT` requires proof there too (users then step up with a passkey or TOTP).
+ */
+export function stepUpEarned(evidence: ReauthEvidence, opts: { requireProof: boolean }): boolean {
+  return evidence === "fresh" || (evidence === "absent" && !opts.requireProof);
+}
+
+/**
+ * The `authAt` to stamp on a session being established: the IdP's own authentication time when it gives
+ * one (never later than now), else now. So a sign-in that the IdP satisfied from an hours-old SSO session
+ * is recorded as hours old — and does NOT open the enrolment gate ({@link reauthFresh}) the way a
+ * password just typed does. Without this, anyone at an unlocked browser could bounce through a silent
+ * SSO login to mint a "fresh" session and enrol their own second factor.
+ */
+export function sessionAuthAt(now: number, idpAuthAt?: number | null): number {
+  return typeof idpAuthAt === "number" && Number.isFinite(idpAuthAt) && idpAuthAt > 0 ? Math.min(now, idpAuthAt) : now;
+}

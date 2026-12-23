@@ -196,6 +196,29 @@ export function securityFindings(env: Env): SecurityFinding[] {
       });
     }
   }
+  // SAML replay posture (audit SAML-2). Mirrors lib/saml `replayProtection` from env alone (this module
+  // stays pure): without a fleet-wide request-id cache the ACS validates InResponseTo only "ifPresent",
+  // so an UNSOLICITED (IdP-initiated) response carrying none is accepted — and a captured one can be
+  // replayed until its NotOnOrAfter. Strict mode ("always") refuses any response we didn't ask for.
+  if (set(env["SAML_IDP_ENTRY_POINT"]) || set(env["SAML_ENTRY_POINT"])) {
+    const strict = isTruthy(env["SAML_STRICT_REPLAY"]);
+    if (explicitlyOff(env["SAML_STRICT_REPLAY"])) {
+      out.push({
+        id: "saml-replay-off",
+        severity: "warn",
+        message: "SAML_STRICT_REPLAY is forced off — SAML responses are not bound to a request this gateway " +
+          "issued, so a captured response can be replayed until it expires. Remove the override.",
+      });
+    } else if (!strict && !set(env["REDIS_URL"])) {
+      out.push({
+        id: "saml-replay-not-strict",
+        severity: "info",
+        message: "SAML accepts unsolicited (IdP-initiated) responses: InResponseTo is checked only when present. " +
+          "If your users always start sign-in from this app, set SAML_STRICT_REPLAY=1 so every response must " +
+          "answer a request this gateway issued (blocks replay of a captured response).",
+      });
+    }
+  }
   // Premium/labels free-to-run is a business choice, not security — skip.
   // Egress not pinned (link-local/metadata are still blocked regardless).
   if (!set(env["EGRESS_ALLOWLIST"])) {

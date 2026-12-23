@@ -7,7 +7,7 @@ process.env["SAML_IDP_ENTRY_POINT"] = "https://idp.example.com/sso";
 process.env["SAML_IDP_CERT"] = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
 process.env["SAML_CALLBACK_URL"] = "https://omni.example.com/api/auth/saml/callback";
 
-const { isSamlConfigured, samlLoginUrl, validateSamlResponse, samlMetadata, profileToClaims, samlConfigStatus, samlConfigStatusFrom, replayProtection } = await import("./saml");
+const { isSamlConfigured, samlLoginUrl, validateSamlResponse, samlMetadata, profileToClaims, samlConfigStatus, samlConfigStatusFrom, replayProtection, authnInstantOf, __setSamlCtorForTest } = await import("./saml");
 
 const cfg = {
   entryPoint: "", idpCert: "", issuer: "", callbackUrl: "", audience: "",
@@ -144,4 +144,64 @@ test("replay protection: 'ifPresent' by default single-replica; 'always' when fo
   process.env["REDIS_URL"] = "redis://localhost:6379";
   assert.deepEqual(replayProtection(), {});
   delete process.env["REDIS_URL"];
+});
+
+// ── Audit SAML-1: the verified assertion's AuthnInstant, and ForceAuthn as a CONSTRUCTOR option ──
+/** A validated profile in node-saml's shape (xml2js, prefixes stripped) with the given AuthnStatements. */
+const withStatements = (statements: unknown): { nameID: string; getAssertion: () => unknown } =>
+  ({ nameID: "ada", getAssertion: () => ({ Assertion: { AuthnStatement: statements } }) });
+
+test("authnInstantOf reads the signed assertion's AuthnInstant as epoch ms", () => {
+  const at = "2026-12-22T17:01:43.487Z";
+  assert.equal(authnInstantOf(withStatements([{ $: { AuthnInstant: at, SessionIndex: "_s1" } }])), Date.parse(at));
+});
+
+test("authnInstantOf takes the most recent of several statements", () => {
+  const p = withStatements([{ $: { AuthnInstant: "2026-12-22T10:00:00Z" } }, { $: { AuthnInstant: "2026-12-22T12:00:00Z" } }, { $: { AuthnInstant: "2026-12-22T11:00:00Z" } }]);
+  assert.equal(authnInstantOf(p), Date.parse("2026-12-22T12:00:00Z"));
+});
+
+test("authnInstantOf is null when the assertion gives no usable instant (never a guess)", () => {
+  assert.equal(authnInstantOf({ nameID: "ada" }), null, "no getAssertion accessor");
+  assert.equal(authnInstantOf(withStatements(undefined)), null);
+  assert.equal(authnInstantOf(withStatements([])), null);
+  assert.equal(authnInstantOf(withStatements([{ $: {} }, {}, null])), null);
+  assert.equal(authnInstantOf(withStatements([{ $: { AuthnInstant: "not a date" } }])), null);
+  assert.equal(authnInstantOf(withStatements([{ $: { AuthnInstant: 12345 } }])), null);
+  assert.equal(authnInstantOf({ nameID: "ada", getAssertion: () => { throw new Error("boom"); } }), null);
+  assert.equal(authnInstantOf({ nameID: "ada", getAssertion: () => null }), null);
+});
+
+test("profileToClaims carries authnInstant only when the assertion states one", () => {
+  const at = "2026-12-22T17:01:43Z";
+  assert.equal(profileToClaims(withStatements([{ $: { AuthnInstant: at } }]), cfg).authnInstant, Date.parse(at));
+  assert.equal("authnInstant" in profileToClaims({ nameID: "ada" }, cfg), false);
+});
+
+test("the step-up AuthnRequest comes from an instance CONSTRUCTED with forceAuthn; login never forces", async () => {
+  const built: Record<string, unknown>[] = [];
+  const calls: { forced: boolean; perCall: unknown }[] = [];
+  class Fake {
+    private readonly opts: Record<string, unknown>;
+    constructor(opts: Record<string, unknown>) { this.opts = opts; built.push(opts); }
+    async getAuthorizeUrlAsync(_relay: string, _host: unknown, perCall: unknown): Promise<string> {
+      calls.push({ forced: this.opts["forceAuthn"] === true, perCall });
+      return `https://idp.example.com/sso?force=${this.opts["forceAuthn"] === true}`;
+    }
+    async validatePostResponseAsync(): Promise<{ profile: null; loggedOut: boolean }> { return { profile: null, loggedOut: false }; }
+  }
+  __setSamlCtorForTest(Fake as never);
+  try {
+    assert.equal(await samlLoginUrl("/"), "https://idp.example.com/sso?force=false");
+    assert.equal(await samlLoginUrl("/", { forceAuthn: true }), "https://idp.example.com/sso?force=true");
+    await samlLoginUrl("/again", { forceAuthn: true });
+    assert.equal(built.length, 2, "one cached instance per request profile");
+    assert.equal(built.filter((o) => o["forceAuthn"] === true).length, 1);
+    // node-saml ignores a per-call forceAuthn, so nothing may rely on one being passed.
+    assert.ok(calls.every((c) => !(c.perCall as { forceAuthn?: unknown } | null)?.forceAuthn));
+    // Apart from forceAuthn the two instances are configured identically.
+    const strip = (o: Record<string, unknown>) => { const { forceAuthn: _f, cacheProvider: _c, ...rest } = o; return rest; };
+    assert.deepEqual(strip(built[0]!), strip(built[1]!));
+    assert.equal(built[0]!["wantAssertionsSigned"], true);
+  } finally { __setSamlCtorForTest(null); }
 });

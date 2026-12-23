@@ -52,12 +52,20 @@ services:
       # https origin) if the default doesn't match how you'll reach it.
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       BROKER_URL: ${BROKER_URL:-http://n8n:5678/webhook/omniproject}
+      # Shared gateway↔broker key (REQUIRED). In production the gateway refuses to call a broker without
+      # it; with it, every request is sealed and signed, and the n8n workflows verify that before they
+      # do anything — so the webhook URL alone grants nothing. Same value on the n8n service below.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      # OFF by default: this profile is reached DIRECTLY (no proxy), so X-Forwarded-For is just a string
+      # the caller typed. Set TRUST_PROXY=1 only if you put a reverse proxy in front and nothing else
+      # can reach this port — then client IP / scheme / host come from that proxy.
+      TRUST_PROXY: ${TRUST_PROXY:-0}
       # ── Auth: BYO OIDC if you have one; otherwise demo auth (accepted under
       #    the self-hosted/nonprofit profiles above — see deployment-profile.ts) ──
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      # The one secret this profile truly needs — signs session/CSRF cookies.
+      # Signs session/CSRF cookies. (With BROKER_PSK above, the two secrets this profile needs.)
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET (long random string)}
       # ── Read-only API tokens for Power BI / scheduled exports (optional) ────
       API_TOKENS: ${API_TOKENS:-}
@@ -98,6 +106,12 @@ services:
       GENERIC_TIMEZONE: UTC
       DB_TYPE: sqlite
       WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}
+      # ── Gateway authentication (see artifacts/n8n-blueprints/README.md) ─────
+      # The OmniProject workflows open + verify the gateway's sealed, signed requests in a Code node:
+      # they need the shared key, Node's crypto module, and (n8n 2.x) permission to read env vars.
+      BROKER_PSK: ${BROKER_PSK:?set BROKER_PSK in .env (openssl rand -hex 32) — shared by omni-shell and n8n}
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       # n8n prompts you to create an owner account on first run.
     volumes:
       - n8n_slim_data:/home/node/.n8n

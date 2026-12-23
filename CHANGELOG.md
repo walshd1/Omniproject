@@ -117,6 +117,38 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Security
 
+- **n8n workflows now authenticate the gateway (audit WEBHOOK-1, High) — action required.** Every
+  generated and bundled n8n workflow begins with a `Gateway auth` gate: it opens the gateway's sealed
+  envelope and verifies its signature, freshness and one-time nonce, and answers `401` to anything
+  else, so knowing the webhook URL no longer grants access to the backend. Replies are sealed too.
+  This also repairs the production n8n path, which could not have worked as shipped: the gateway
+  already required `BROKER_PSK` and sealed its requests outside dev mode, while the workflows read
+  the body as plaintext. **To upgrade:** set the same `BROKER_PSK` on the gateway and on n8n, set
+  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n (the bundled
+  compose / k8s files now do, and require `BROKER_PSK`), and **re-import** your workflow. Verified
+  against the real gateway signer and n8n's Code-node sandbox code, not against a running n8n — run
+  Configurator → Verify after importing. See `artifacts/n8n-blueprints/README.md`.
+- **Step-up through SAML or OAuth2 must now prove a real re-authentication (audit SAML-1).** A SAML
+  step-up previously never asked the IdP to re-authenticate (the per-call `forceAuthn` option was
+  ignored by the library), so it was a silent SSO round-trip that stamped the session fresh. It now
+  sends `ForceAuthn` and is honoured only when the signed assertion's `AuthnInstant` is recent; OIDC
+  likewise needs a recent `auth_time`. The session's authentication time is the IdP's, not the
+  round-trip's — so an SSO user whose IdP session is older than the step-up window is asked to
+  re-authenticate before enrolling a second factor. OAuth2 providers cannot state this: `auth_time`
+  is used when present, and the new `OAUTH2_STEP_UP_STRICT=true` refuses the round-trip otherwise.
+- **Logout revokes the session server-side (audit M2).** A copied session cookie is refused after
+  logout instead of living on until idle/absolute expiry.
+- **Proxied deployments set `TRUST_PROXY` (audit).** Behind Traefik or an Ingress, every client used
+  to share the proxy's IP, so per-IP login throttling was one global bucket. Set in the Traefik
+  compose and k8s manifest; defaulted in the enterprise compose; explicitly off in the slim compose,
+  which is reached directly. Never set it on a directly exposed port.
+- **Smaller audit fixes.** Residency region rules match on the parsed origin, not a string prefix
+  (F2); log redaction reaches nested secret fields to depth 3 (F3); the security self-check reports
+  SAML replay protection that is off or not strict (SAML-2 — `SAML_STRICT_REPLAY=1` recommended).
+- **CI supply chain (audit CI-1/2/3).** Every GitHub Action is pinned to a commit SHA, the trivy /
+  gitleaks / kubeconform downloads are pinned to committed SHA-256 digests, and branch / tag names no
+  longer reach shell scripts as text. A guard test keeps all three true.
+
 - **`EGRESS_BLOCK_PRIVATE` now holds at connect time on the broker path (audit EGRESS-2, Medium).**
   The pooled broker connection re-resolves DNS when it connects, and that connect-time check enforced
   only the link-local/metadata floor — so a broker hostname that resolved publicly at pre-flight and to

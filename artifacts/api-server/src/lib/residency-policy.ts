@@ -132,10 +132,29 @@ export function policyRegionForUrl(policy: ResidencyPolicy, url: string): string
   let best: { region: string; len: number } | null = null;
   for (const [region, rule] of Object.entries(policy.regions)) {
     for (const prefix of rule.backends) {
-      if (u.startsWith(prefix) && (!best || prefix.length > best.len)) best = { region, len: prefix.length };
+      if (urlHasPrefix(u, prefix) && (!best || prefix.length > best.len)) best = { region, len: prefix.length };
     }
   }
   return best?.region ?? null;
+}
+
+/**
+ * Does `url` sit under the URL prefix `prefix`? Compared on PARSED URLs, never raw strings (audit F2):
+ * the origins must be identical — scheme, host and port — and the prefix's path must be a whole-segment
+ * prefix of the URL's path.
+ *
+ * A raw `startsWith` tagged `https://eu.n8n.example.attacker.net/…` and `https://eu.n8n.example@evil/…`
+ * with the region declared for `https://eu.n8n.example`, and `…/webhook-other` with the region declared
+ * for `…/webhook`. A prefix or URL that doesn't parse matches nothing, so the endpoint reads as
+ * UNDECLARED and enforcement fails closed.
+ */
+export function urlHasPrefix(url: string, prefix: string): boolean {
+  let u: URL;
+  let p: URL;
+  try { u = new URL(url.trim()); p = new URL(prefix.trim()); } catch { return false; }
+  if (u.origin !== p.origin || u.origin === "null") return false;
+  const base = p.pathname.replace(/\/+$/, ""); // "" for a bare origin
+  return base === "" || u.pathname === base || u.pathname.startsWith(base + "/");
 }
 
 /** The allowed region codes as a set (the deployment's `allowed` list). */

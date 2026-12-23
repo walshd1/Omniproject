@@ -1,7 +1,7 @@
 import { recordAudit } from "./audit";
 import { configuredBrokerUrls } from "./broker-url";
 import {
-  residencyPolicyState, policyRegionForUrl, policyAllowedRegions, policyEgressAllowed,
+  residencyPolicyState, policyRegionForUrl, policyAllowedRegions, policyEgressAllowed, urlHasPrefix,
   type ResidencyPolicy,
 } from "./residency-policy";
 
@@ -86,7 +86,7 @@ export function regionForUrl(url: string, env: NodeJS.ProcessEnv = process.env):
   if (pol.policy) return policyRegionForUrl(pol.policy, url.trim());
   const u = url.trim();
   for (const { prefix, region } of regionMap(env)) {
-    if (u.startsWith(prefix)) return region;
+    if (urlHasPrefix(u, prefix)) return region;
   }
   return null;
 }

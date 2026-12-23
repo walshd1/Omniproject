@@ -556,6 +556,7 @@ bridge. Supply your own OIDC provider and backend URLs.
 ```bash
 export OIDC_ISSUER_URL=https://your-idp.example.com/...
 export OIDC_CLIENT_ID=...  OIDC_CLIENT_SECRET=...  PUBLIC_URL=https://omni.example.com
+export SESSION_SECRET=$(openssl rand -hex 32)  BROKER_PSK=$(openssl rand -hex 32)
 export PLANE_INSTANCE_URL=...  OPENPROJECT_INSTANCE_URL=...   # or your own backends
 docker compose -f docker-compose.enterprise.yml up -d
 ```
@@ -570,6 +571,7 @@ person needs their own account. See **[docs/SMALL-ORG-GUIDE.md](docs/SMALL-ORG-G
 
 ```bash
 export SESSION_SECRET=$(openssl rand -hex 32)
+export BROKER_PSK=$(openssl rand -hex 32)   # shared by the shell and n8n — authenticates that hop
 docker compose -f docker-compose.slim.yml up -d
 ```
 
@@ -632,6 +634,8 @@ the common gotchas (router-name consistency, the `Host()` backticks, cross-provi
 | `PORTFOLIO_FANOUT_MAX_PROJECTS` | gateway | Ceiling on that fallback fan-out (default `500`). Above it the roll-up totals are refused rather than attempted and reported as unavailable, because the fan-out is O(projects): ~15s at 3,000 projects against a 50ms backend, ~150s at 30,000. The fix is a bulk-capable broker, not a higher ceiling. See [docs/DEGRADED-READS.md](docs/DEGRADED-READS.md). |
 | `READ_CACHE_TTL_MS` | gateway | **Opt-in performance mode (off by default).** Milliseconds to cache broker reads in memory. **This relaxes the "never stale" guarantee** (reads may be up to this old), so it is announced loudly at boot and flagged by the security self-check in production. Per-actor keyed (no cross-user leak), write-through (your writes invalidate it), per-replica, RAM-only. Use for dispersed/high-latency deployments where a few seconds of staleness is acceptable; unset for fully live reads. |
 | `SESSION_SECRET` | gateway | Signs the session cookie; **required in production** (the gateway refuses to boot on a default/empty value) and shared across replicas |
+| `BROKER_PSK` | gateway + broker | Shared key for the gateway↔broker hop; **required to call a live broker outside dev mode**. The gateway seals and signs every request with it and the bundled n8n workflows serve only such requests, so the webhook URL alone grants nothing. Same value on n8n, which also needs `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` (set by the bundled compose / k8s files). ≥24 chars, different from `SESSION_SECRET` |
+| `TRUST_PROXY` | gateway | Reverse-proxy hop count. Set `1` behind one trusted proxy so the client IP is the client's (per-IP login throttling, impossible-travel). **Never set when the port is reachable directly** — `X-Forwarded-For` is then caller-supplied |
 | `OIDC_ISSUER_URL` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | gateway | Enable real SSO (all three required) |
 | `OIDC_SCOPE` | gateway | Scopes (default `openid profile email`) |
 | `OIDC_{ADMIN,PMO,MANAGER,CONTRIBUTOR,VIEWER}_ROLES` | gateway | Comma lists mapping IdP groups → roles (admin/PMO are orthogonal authorities; runtime-editable via `/api/admin/role-map`). `OIDC_DEFAULT_ROLE` sets the no-match fallback |

@@ -105,11 +105,16 @@ Return the **envelope**:
 
 ---
 
-## 2a. Optional PSK transport encryption (`BROKER_PSK`)
+## 2a. The shared broker key (`BROKER_PSK`) — sealed envelope
 
-A **fallback below TLS** for hops where TLS is genuinely unavailable. TLS
-(`https://` broker URL, optionally mTLS) is always preferred — it also
-authenticates the broker's certificate, which PSK does not. See
+**Required outside dev mode.** The gateway's key guard (`broker/key-guard.ts`) refuses every live
+broker call unless `BROKER_PSK` is set, and with it set every request is sealed (this section) and
+signed (§2b). That is what lets a broker tell the gateway from anyone else who has learned its URL:
+the bundled n8n workflows verify both before running (see `artifacts/n8n-blueprints/README.md`
+— "Gateway authentication"), and a broker you write yourself should too.
+
+It is **not a substitute for TLS**. Use an `https://` broker URL (optionally mTLS) wherever you
+can — TLS also authenticates the broker's certificate, which the shared key does not. See
 docs/ops/EGRESS-INVENTORY.md §3b for the full hierarchy and caveats (no forward
 secrecy, no peer auth, metadata still visible).
 
