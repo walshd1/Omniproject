@@ -12,6 +12,8 @@
 #   N8N_LIVE_COMPOSE    shipped compose file to take the n8n service from   (docker-compose.slim.yml)
 #   N8N_LIVE_BLUEPRINT  workflow to import                                  (the generated OpenProject one)
 #   N8N_LIVE_IMAGE      run a different n8n image than the compose file pins, e.g. n8nio/n8n:2.49.9
+#   N8N_LIVE_MEM        container memory limit instead of the compose file's, e.g. 1g (n8n 2.x needs it:
+#                       it exhausts the heap Node sizes from a 512m limit while starting)
 #   N8N_LIVE_KEEP=1     leave the stack running afterwards (editor on http://127.0.0.1:5678)
 set -euo pipefail
 
@@ -29,9 +31,11 @@ export COMPOSE_PROJECT_NAME="omni-n8n-live"
 
 STAGE="$(mktemp -d)"
 COMPOSE_FILES=(-f "$ROOT/$BASE" -f "$ROOT/scripts/ci/compose.n8n-live.yml")
-if [ -n "${N8N_LIVE_IMAGE:-}" ]; then
-  printf 'services:\n  n8n:\n    image: "%s"\n' "$N8N_LIVE_IMAGE" > "$STAGE/image.yml"
-  COMPOSE_FILES+=(-f "$STAGE/image.yml")
+if [ -n "${N8N_LIVE_IMAGE:-}" ] || [ -n "${N8N_LIVE_MEM:-}" ]; then
+  printf 'services:\n  n8n:\n' > "$STAGE/variant.yml"
+  if [ -n "${N8N_LIVE_IMAGE:-}" ]; then printf '    image: "%s"\n' "$N8N_LIVE_IMAGE" >> "$STAGE/variant.yml"; fi
+  if [ -n "${N8N_LIVE_MEM:-}" ]; then printf '    mem_limit: "%s"\n' "$N8N_LIVE_MEM" >> "$STAGE/variant.yml"; fi
+  COMPOSE_FILES+=(-f "$STAGE/variant.yml")
 fi
 compose() { docker compose "${COMPOSE_FILES[@]}" "$@"; }
 # One-off n8n CLI command in the same image, on the same data volume. `info` keeps its output parseable.
