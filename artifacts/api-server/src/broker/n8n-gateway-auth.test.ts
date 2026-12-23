@@ -49,7 +49,7 @@ function runCode(js: string, item: Json, upstream: Record<string, Json> = {}): J
 /** What the n8n Webhook node hands the first node: lower-cased headers and the parsed JSON body. */
 const webhookItem = (headers: http.IncomingHttpHeaders, raw: string): Json => ({ headers, params: {}, query: {}, body: raw ? JSON.parse(raw) : {} });
 
-interface Seen { status: number; auth: Json; opened: Json | null; wire: string }
+interface Seen { status: number; auth: Json; opened: Json | null; wire: string; headers: Json | null }
 const seen: Seen[] = [];
 /** The backend's answer for an authentic request (stands in for the per-action nodes). */
 let backendReply: Json = { success: true, data: [{ id: "p1", name: "Programme One" }], message: "ok" };
@@ -62,12 +62,12 @@ const n8n = http.createServer((req, res) => {
     const [authOut] = runCode(AUTH_JS, webhookItem(req.headers, raw));
     const auth = authOut!["omniAuth"] as Json;
     if (auth["ok"] !== true) {
-      seen.push({ status: 401, auth, opened: null, wire: raw });
+      seen.push({ status: 401, auth, opened: null, wire: raw, headers: null });
       res.writeHead(401, { "Content-Type": "application/json" }).end(JSON.stringify(authOut));
       return;
     }
     const [reply] = runCode(SEAL_JS, backendReply, { [GATEWAY_AUTH_NODE]: authOut! });
-    seen.push({ status: 200, auth, opened: authOut!["body"] as Json, wire: raw });
+    seen.push({ status: 200, auth, opened: authOut!["body"] as Json, wire: raw, headers: authOut!["headers"] as Json });
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
   });
 });
@@ -105,7 +105,8 @@ async function post(body: unknown, headers: Record<string, string> = {}): Promis
   return { status: res.status, json: (await res.json()) as Json };
 }
 /** Capture the exact request the real gateway sends for one call (body + signature headers). */
-async function captureGatewayRequest(): Promise<{ body: string; headers: Record<string, string> }> {
+const captureGatewayRequest = (): Promise<{ body: string; headers: Record<string, string> }> => captureGatewayRequestAs(USER);
+async function captureGatewayRequestAs(actor: ActorContext): Promise<{ body: string; headers: Record<string, string> }> {
   let captured: { body: string; headers: Record<string, string> } | null = null;
   const tap = http.createServer((req, res) => {
     let raw = "";
@@ -118,7 +119,7 @@ async function captureGatewayRequest(): Promise<{ body: string; headers: Record<
   await new Promise<void>((r) => tap.listen(0, () => r()));
   const tapUrl = `http://127.0.0.1:${(tap.address() as AddressInfo).port}`;
   process.env["BROKER_URL"] = tapUrl; updateSettings({ brokerUrl: tapUrl });
-  try { await (await broker()).listProjects(USER); }
+  try { await (await broker()).listProjects(actor); }
   finally {
     process.env["BROKER_URL"] = url; updateSettings({ brokerUrl: url });
     await new Promise<void>((r) => tap.close(() => r()));
@@ -160,6 +161,44 @@ test("a write is served too, and its reply is sealed on the way back", async () 
   assert.equal((project as unknown as Json)["id"], "proj-9");
   assert.equal(seen[0]!.opened!["action"], "create_project");
   assert.equal((seen[0]!.opened!["payload"] as Json)["name"], "Ship it");
+});
+
+// ── The user's credential reaches backend nodes — on reads too ──────────────────────────────────
+// Found by driving a real n8n: the gateway puts `userContext.token` in the payload only on WRITES; on a
+// read the user's credential travels once, as the forwarded `auth`. Generated workflows call the backend
+// with `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out with no token.
+
+test("a READ carries the user's forwarded credential to the backend nodes (userContext.token + headers.authorization)", async () => {
+  await (await broker()).listProjects(USER); // USER has an authHeader and NO ctx.token, exactly like a read
+  const call = seen[0]!;
+  const user = (call.opened!["payload"] as Json)["userContext"] as Json;
+  assert.equal(user["sub"], "ada");
+  assert.equal(user["token"], "users-own-token", "what `Bearer {{ $json.body.payload.userContext.token }}` resolves to");
+  assert.equal(call.headers!["authorization"], "Bearer users-own-token", "and the same credential where a header-reading node looks");
+});
+
+test("a write keeps the gateway's own userContext.token rather than the forwarded one", async () => {
+  backendReply = { success: true, data: { id: "proj-9", name: "Ship it" }, message: "ok" };
+  await (await broker()).createProject({ ...USER, token: "the-session-access-token" }, { name: "Ship it" } as never);
+  const user = (seen[0]!.opened!["payload"] as Json)["userContext"] as Json;
+  assert.equal(user["token"], "the-session-access-token");
+});
+
+test("a sealed request cannot have its credential swapped by a cleartext Authorization header", async () => {
+  // The signature covers the sealed body, not arbitrary headers — so a header added in flight must not
+  // become the credential the backend is called with.
+  const captured = await captureGatewayRequest();
+  const r = await post(captured.body, { ...sigHeaders(captured.headers), authorization: "Bearer attackers-token" });
+  assert.equal(r.status, 200);
+  assert.equal(seen.at(-1)!.headers!["authorization"], "Bearer users-own-token");
+  assert.equal(((seen.at(-1)!.opened!["payload"] as Json)["userContext"] as Json)["token"], "users-own-token");
+
+  // …and when the gateway forwarded NO credential (a system call), a smuggled header is dropped, not adopted.
+  const system = await captureGatewayRequestAs({ sub: "ada", role: "admin" });
+  const s = await post(system.body, { ...sigHeaders(system.headers), authorization: "Bearer attackers-token" });
+  assert.equal(s.status, 200);
+  assert.equal("authorization" in seen.at(-1)!.headers!, false);
+  assert.equal("token" in (((seen.at(-1)!.opened!["payload"] as Json)["userContext"] ?? {}) as Json), false);
 });
 
 test("a system call with no session binding verifies under the static broker key", async () => {
@@ -280,6 +319,10 @@ test("OMNI_BROKER_ALLOW_UNSIGNED passes plaintext ONLY while no key is configure
   assert.equal(dev.status, 200);
   assert.deepEqual(seen.at(-1)!.auth, { ok: true, sealed: false });
   assert.deepEqual(dev.json, backendReply, "an unsealed request gets an unsealed reply");
+  // Unsealed (dev) requests carry the credential as a real Authorization header: same presentation.
+  const withUser = { ...plain, payload: { userContext: { sub: "ada" } } };
+  await post(withUser, { authorization: "Bearer dev-users-token" });
+  assert.equal(((seen.at(-1)!.opened!["payload"] as Json)["userContext"] as Json)["token"], "dev-users-token");
   // With a key present the opt-out is ignored: plaintext is still refused.
   runtime.env = { BROKER_PSK: PSK, OMNI_BROKER_ALLOW_UNSIGNED: "true" };
   assert.equal((await post(plain)).status, 401);

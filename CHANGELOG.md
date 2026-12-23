@@ -81,6 +81,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Fixed
 
+- **Reads through per-user-token n8n workflows reached the backend with no credential.** The gateway
+  puts `payload.userContext.token` in the payload only on writes; on a read the user's credential
+  travels once, as the forwarded `auth` (inside the seal). The generated workflows for backends that
+  act as the signed-in user (OpenProject, GitHub, GitLab, Plane, XWiki, …) call the backend with
+  `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
+  backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
+  nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
+  cleartext `Authorization` header on a sealed request (the signature does not cover it). Found by
+  driving a real n8n; **re-import the regenerated workflows** to pick it up.
+
 - **Broker-isolation & compose CI guards had real blind spots — now closed and stricter.** The
   broker-isolation guard stripped comments with a naive `indexOf("//")`, which truncated string
   literals at the `//` in a URL — so a genuine vendor token in `"https://n8n.cloud"` was silently

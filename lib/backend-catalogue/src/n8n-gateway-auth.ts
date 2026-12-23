@@ -73,11 +73,30 @@ const input = $input.first().json || {};
 const headers = input.headers || {};
 const wire = input.body;
 const deny = (message) => [{ json: { success: false, data: {}, message: 'gateway authentication failed: ' + message, omniAuth: { ok: false } } }];
+// The gateway forwards the signed-in user's credential ONCE: as 'auth' inside the seal, or as the
+// Authorization header on an unsealed (dev) request. It puts a token in payload.userContext only on
+// writes. Present the credential where workflow nodes read it — headers.authorization and
+// payload.userContext.token — so a read reaches the backend as that user too. On a sealed request a
+// cleartext Authorization header is not covered by the signature, so it is never trusted.
+const forwardCredential = (env, sealed) => {
+  const out = Object.assign({}, headers);
+  if (sealed) delete out.authorization;
+  const credential = sealed ? env.auth : out.authorization;
+  if (typeof credential !== 'string' || !credential) return out;
+  out.authorization = credential;
+  const bearer = /^Bearer\s+(\S+)$/i.exec(credential);
+  const user = env.payload && typeof env.payload === 'object' ? env.payload.userContext : null;
+  if (bearer && user && typeof user === 'object' && !user.token) user.token = bearer[1];
+  return out;
+};
 ${PREAMBLE}
 
 if (!psk) {
   // No key on this host. Plaintext is accepted ONLY by explicit opt-in (a local gateway in dev mode).
-  if (allowUnsigned && !problem) return [{ json: { omniAuth: { ok: true, sealed: false }, headers, body: wire && typeof wire === 'object' ? wire : {} } }];
+  if (allowUnsigned && !problem) {
+    const plain = wire && typeof wire === 'object' ? wire : {};
+    return [{ json: { omniAuth: { ok: true, sealed: false }, headers: forwardCredential(plain, false), body: plain } }];
+  }
   return deny(problem || 'BROKER_PSK is not set on the n8n host');
 }
 if (problem) return deny(problem);
@@ -96,7 +115,7 @@ if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return
 const bind = envelope.__bind && typeof envelope.__bind === 'object' ? envelope.__bind : null;
 delete envelope.__bind; // transport-only: never handed to a backend node
 const payload = envelope.payload && typeof envelope.payload === 'object' ? envelope.payload : {};
-const pass = (extra) => [{ json: { omniAuth: Object.assign({ ok: true, sealed: true }, extra), headers, body: envelope } }];
+const pass = (extra) => [{ json: { omniAuth: Object.assign({ ok: true, sealed: true }, extra), headers: forwardCredential(envelope, true), body: envelope } }];
 
 // A dry-run probe touches no backend and the seal has already authenticated its sender.
 if (envelope.verify === true || payload.verify === true) return pass({ probe: true });

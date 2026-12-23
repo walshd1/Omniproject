@@ -49,6 +49,11 @@ Webhook → Gateway auth → Authentic? ─ true ─→ (the workflow) → Seal 
   replay, a stale timestamp, a stripped signature — is answered `401` before any backend node runs.
   The Configurator's `{ "verify": true }` probe is sealed but unsigned; it is accepted because it
   reaches only the no-op verify branch.
+- It also hands the workflow the **signed-in user's credential**. The gateway forwards it once, inside
+  the seal (`auth`); the node exposes it as `headers.authorization` and, when the payload carries no
+  token of its own, as `payload.userContext.token` — so
+  `Bearer {{ $json.body.payload.userContext.token }}` works on reads as well as writes. A cleartext
+  `Authorization` header on a sealed request is never used: the signature does not cover it.
 - **Seal reply** encrypts the workflow's answer under the same key, so the gateway knows the reply
   came from a key holder.
 - The nodes are added by `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) and the
