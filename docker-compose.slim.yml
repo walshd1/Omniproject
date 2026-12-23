@@ -123,5 +123,7 @@ services:
       start_period: 20s
     networks:
       - omni-slim
+    # Sized for the pinned n8n 1.x. n8n 2.x does not start under this limit (Node sizes its heap from
+    # it and 2.x exhausts ~256 MB while loading) — raise it to 1g if you move this profile to 2.x.
     mem_limit: 512m
     restart: unless-stopped

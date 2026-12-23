@@ -7,7 +7,8 @@
  * (docs/BROKER-HTTP-BINDING.md §2a/§2b); what was missing is a workflow that CHECKS. This module is that
  * check, as two n8n Code nodes plus the wiring that puts them around any workflow:
  *
- *   Webhook → Gateway auth → Authentic? ─ yes → …the workflow… → Seal reply → Respond
+ *   Webhook → Gateway auth → Authentic? ─ yes → Verify probe? ─ no  → …the workflow… → Seal reply → Respond
+ *                                        │                      └ yes → Verify ACK (no-op) → Seal reply → Respond
  *                                        └ no  → Reject (401)
  *
  * `Gateway auth` refuses anything that is not a request this deployment's gateway produced:
@@ -35,6 +36,12 @@
 export const GATEWAY_AUTH_NODE = "Gateway auth";
 export const AUTHENTIC_NODE = "Authentic?";
 export const REJECT_NODE = "Reject (unauthenticated)";
+/** The IF right after the gate that answers a verify probe with a no-op instead of running the workflow. */
+export const VERIFY_PROBE_NODE = "Verify probe?";
+export const VERIFY_ACK_NODE = "Verify ACK";
+export const VERIFY_RESPOND_NODE = "Respond (verify)";
+/** What `Verify probe?` branches on: the gate's own decision, never a second reading of the body. */
+export const VERIFY_PROBE_EXPR = "={{ $json.omniAuth.probe }}";
 export const SEAL_REPLY_NODE = "Seal reply";
 
 /** Freshness window for a signed request, and the cap on remembered nonces (both mirrored in the JS). */
@@ -73,11 +80,34 @@ const input = $input.first().json || {};
 const headers = input.headers || {};
 const wire = input.body;
 const deny = (message) => [{ json: { success: false, data: {}, message: 'gateway authentication failed: ' + message, omniAuth: { ok: false } } }];
+// The gateway forwards the signed-in user's credential ONCE: as 'auth' inside the seal, or as the
+// Authorization header on an unsealed (dev) request. It puts a token in payload.userContext only on
+// writes. Present the credential where workflow nodes read it — headers.authorization and
+// payload.userContext.token — so a read reaches the backend as that user too. On a sealed request a
+// cleartext Authorization header is not covered by the signature, so it is never trusted.
+// A verify probe: the Configurator's dry run. It is sealed but, by protocol, unsigned — so it must never
+// reach a backend node. The "Verify probe?" node right after the gate branches on THIS flag, which is
+// what keeps "may skip the signature" and "is answered with a no-op" the same set of requests.
+const isProbe = (env) => !!env && typeof env === 'object' && (env.verify === true || (!!env.payload && typeof env.payload === 'object' && env.payload.verify === true));
+const forwardCredential = (env, sealed) => {
+  const out = Object.assign({}, headers);
+  if (sealed) delete out.authorization;
+  const credential = sealed ? env.auth : out.authorization;
+  if (typeof credential !== 'string' || !credential) return out;
+  out.authorization = credential;
+  const bearer = /^Bearer\s+(\S+)$/i.exec(credential);
+  const user = env.payload && typeof env.payload === 'object' ? env.payload.userContext : null;
+  if (bearer && user && typeof user === 'object' && !user.token) user.token = bearer[1];
+  return out;
+};
 ${PREAMBLE}
 
 if (!psk) {
   // No key on this host. Plaintext is accepted ONLY by explicit opt-in (a local gateway in dev mode).
-  if (allowUnsigned && !problem) return [{ json: { omniAuth: { ok: true, sealed: false }, headers, body: wire && typeof wire === 'object' ? wire : {} } }];
+  if (allowUnsigned && !problem) {
+    const plain = wire && typeof wire === 'object' ? wire : {};
+    return [{ json: { omniAuth: { ok: true, sealed: false, probe: isProbe(plain) }, headers: forwardCredential(plain, false), body: plain } }];
+  }
   return deny(problem || 'BROKER_PSK is not set on the n8n host');
 }
 if (problem) return deny(problem);
@@ -95,11 +125,11 @@ if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return
 
 const bind = envelope.__bind && typeof envelope.__bind === 'object' ? envelope.__bind : null;
 delete envelope.__bind; // transport-only: never handed to a backend node
-const payload = envelope.payload && typeof envelope.payload === 'object' ? envelope.payload : {};
-const pass = (extra) => [{ json: { omniAuth: Object.assign({ ok: true, sealed: true }, extra), headers, body: envelope } }];
+const pass = (extra) => [{ json: { omniAuth: Object.assign({ ok: true, sealed: true, probe: false }, extra), headers: forwardCredential(envelope, true), body: envelope } }];
 
-// A dry-run probe touches no backend and the seal has already authenticated its sender.
-if (envelope.verify === true || payload.verify === true) return pass({ probe: true });
+// A dry-run probe: the seal has authenticated its sender, and the next node answers it without
+// touching a backend. Everything else must be signed, fresh and unused.
+if (isProbe(envelope)) return pass({ probe: true });
 
 const sig = String(headers['x-omni-sig'] || '');
 const nonce = String(headers['x-omni-nonce'] || '');
@@ -166,6 +196,8 @@ export interface N8nNode {
   position: [number, number];
   credentials?: Record<string, { id: string; name: string }>;
   notes?: string;
+  /** Webhook triggers only: what makes n8n serve the node at `/webhook/<path>`. */
+  webhookId?: string;
 }
 type Node = N8nNode;
 type Edge = { node: string; type: "main"; index: number };
@@ -201,8 +233,9 @@ const suffixed = (base: string, n: number) => (n === 0 ? base : `${base} ${n + 1
 
 /**
  * Put gateway authentication around a workflow: every Webhook trigger is followed by
- * `Gateway auth → Authentic?` (false → a 401 `Reject`), every Respond-to-Webhook node is preceded by
- * `Seal reply`, and lookups of the raw webhook item are pointed at the opened envelope.
+ * `Gateway auth → Authentic?` (false → a 401 `Reject`) and then a `Verify probe?` that answers the
+ * Configurator's dry run with a no-op, every Respond-to-Webhook node is preceded by `Seal reply`, and
+ * lookups of the raw webhook item are pointed at the opened envelope.
  *
  * Pure, deterministic (ids come from `nextId`) and IDEMPOTENT — wrapping an already-wrapped workflow
  * only refreshes the two Code nodes' source, so the hand-maintained blueprints can be re-run through it
@@ -250,10 +283,56 @@ export function withGatewayAuth<W extends WrappableWorkflow>(workflow: W, nextId
     for (const n of nodes) if (n !== auth) n.parameters = rewriteLookups(n.parameters, webhook.name, auth.name);
   });
 
+  // A verify probe is let through the gate UNSIGNED (it is a connectivity check), so it must be answered
+  // before any backend node. Guarantee that structurally: the gate's "authentic" output leads to exactly
+  // one node — a `Verify probe?` IF on the gate's own flag — whose true branch is a no-op acknowledgement.
+  // The generator's scaffold already has one; a hand-built workflow gets it here.
+  const boolTrue = (leftValue: string) => ({
+    options: { caseSensitive: true, typeValidation: "loose" }, combinator: "and",
+    conditions: [{ leftValue, rightValue: true, operator: { type: "boolean", operation: "true", singleValue: true } }],
+  });
+  const taken = () => new Set(nodes.map((n) => n.name));
+  const unused = (base: string) => (taken().has(base) ? `${base} (gate)` : base);
+  nodes.filter((n) => n.type === WEBHOOK_TYPE).forEach((webhook, i) => {
+    const gate = nodes.find((n) => n.name === suffixed(AUTHENTIC_NODE, i));
+    if (!gate) return;
+    const wired = connections[gate.name]!;
+    const onward = wired.main[0] ?? [];
+    const first = onward.length === 1 ? nodes.find((n) => n.name === onward[0]!.node) : undefined;
+    if (first && first.type === "n8n-nodes-base.if" && first.name.startsWith(VERIFY_PROBE_NODE)) {
+      first.parameters = { ...first.parameters, conditions: boolTrue(VERIFY_PROBE_EXPR) }; // already there: pin the condition
+      return;
+    }
+    // Slide the gate one slot left; the probe check takes its place and the ACK sits above the main line.
+    const [x, y] = gate.position;
+    const authName = suffixed(GATEWAY_AUTH_NODE, i);
+    const rejectName = wired.main[1]?.[0]?.node;
+    for (const n of nodes) if (n === webhook || n === gate || n.name === authName || n.name === rejectName) n.position = [n.position[0] - 220, n.position[1]];
+    const probe: Node = {
+      parameters: { conditions: boolTrue(VERIFY_PROBE_EXPR), options: {} },
+      id: nextId(), name: unused(suffixed(VERIFY_PROBE_NODE, i)), type: "n8n-nodes-base.if", typeVersion: 2, position: [x, y],
+      notes: "A verify probe is answered here with a no-op acknowledgement — it never reaches a backend node.",
+    };
+    nodes.push(probe);
+    const ack = code(nextId(), unused(suffixed(VERIFY_ACK_NODE, i)),
+      "// No-op acknowledgement for the OmniProject workflow verifier.\nconst body = $input.first().json.body || {};\nreturn [{ json: { success: true, data: { action: body.action, verified: true }, message: 'verify ok' } }];",
+      [x, y - 240], "Acknowledges a verify probe. No backend call.");
+    nodes.push(ack);
+    const respond: Node = {
+      parameters: { respondWith: "firstIncomingItem", options: {} },
+      id: nextId(), name: unused(suffixed(VERIFY_RESPOND_NODE, i)), type: RESPOND_TYPE, typeVersion: 1, position: [x + 220, y - 240],
+      notes: "Returns the verify acknowledgement.",
+    };
+    nodes.push(respond);
+    connections[gate.name] = { main: [[{ node: probe.name, type: "main", index: 0 }], wired.main[1] ?? []] };
+    connections[probe.name] = { main: [[{ node: ack.name, type: "main", index: 0 }], onward] };
+    connections[ack.name] = { main: [[{ node: respond.name, type: "main", index: 0 }]] };
+  });
+
   const rejectNames = new Set(nodes.filter((n) => n.type === RESPOND_TYPE && n.name.startsWith(REJECT_NODE)).map((n) => n.name));
   nodes.filter((n) => n.type === RESPOND_TYPE && !rejectNames.has(n.name)).forEach((respond, i) => {
     const sealName = suffixed(SEAL_REPLY_NODE, i);
-    const existing = byName.get(sealName);
+    const existing = nodes.find((n) => n.name === sealName);
     if (existing) { existing.parameters = { ...existing.parameters, jsCode: sealReplyJs() }; return; }
     const [x, y] = respond.position;
     respond.position = [x + 220, y];

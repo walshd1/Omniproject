@@ -1,6 +1,6 @@
 import type { BackendDefinition, ActionMapping } from "./backend-catalogue";
 import type { ContractAction } from "./backend-manifest";
-import { withGatewayAuth, type N8nNode, type N8nConnections } from "./n8n-gateway-auth";
+import { withGatewayAuth, VERIFY_PROBE_EXPR, type N8nNode, type N8nConnections } from "./n8n-gateway-auth";
 
 /**
  * Pure n8n workflow generator. Turns a backend manifest into a complete,
@@ -124,11 +124,17 @@ function buildScaffoldNodes(manifest: BackendDefinition, webhookPath: string, ne
   const webhook: WorkflowNode = {
     parameters: { httpMethod: "POST", path: webhookPath, responseMode: "responseNode", options: {} },
     id: next(), name: "Webhook", type: "n8n-nodes-base.webhook", typeVersion: 2, position: [-520, 320],
+    // n8n serves a Webhook node at /webhook/<path> ONLY when the node has a webhookId. Without one it
+    // registers /webhook/<workflowId>/<node name>/<path> instead — and while the editor quietly adds an
+    // id on a UI import, the n8n CLI and API do not, so the documented URL would 404 there.
+    webhookId: `omniproject-${manifest.id}`,
     notes: `The gateway's sealed, signed POST. "Gateway auth" opens it to { action, payload, source, origin, idempotencyKey } — nothing else is served.`,
   };
   const verifyIf: WorkflowNode = {
     parameters: {
-      conditions: singleCondition("={{ $json.body.verify }}", true, { type: "boolean", operation: "true", singleValue: true }),
+      // The gate's own decision (see n8n-gateway-auth.ts): the requests that may skip the signature and
+      // the requests answered here with a no-op are, by construction, the same set.
+      conditions: singleCondition(VERIFY_PROBE_EXPR, true, { type: "boolean", operation: "true", singleValue: true }),
       options: {},
     },
     id: next(), name: "Verify probe?", type: "n8n-nodes-base.if", typeVersion: 2, position: [-320, 320],

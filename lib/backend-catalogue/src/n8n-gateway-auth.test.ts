@@ -7,6 +7,7 @@ import { generateWorkflow } from "./workflow-generator";
 import {
   withGatewayAuth, gatewayAuthJs, sealReplyJs, type WrappableWorkflow,
   GATEWAY_AUTH_NODE, AUTHENTIC_NODE, REJECT_NODE, SEAL_REPLY_NODE,
+  VERIFY_PROBE_NODE, VERIFY_ACK_NODE, VERIFY_RESPOND_NODE, VERIFY_PROBE_EXPR,
 } from "./n8n-gateway-auth";
 
 /**
@@ -58,6 +59,30 @@ function assertGated(wf: Wf, label: string): void {
     assert.equal(rejectNode.type, RESPOND);
     assert.equal((rejectNode.parameters["options"] as { responseCode: number }).responseCode, 401);
     assert.equal(wf.connections[reject], undefined, `${label}: the refusal is terminal`);
+
+    // The gate lets a verify probe through UNSIGNED, so the authentic branch must lead to exactly one
+    // node: an IF on the gate's own `probe` flag. With that IF's "not a probe" branch cut, what is left
+    // is a no-op acknowledgement and its reply — no HTTP request, no vendor node, nothing that acts.
+    const onward = wf.connections[gate]!.main[0]!;
+    assert.equal(onward.length, 1, `${label}: the authentic branch feeds exactly one node`);
+    const probeIf = wf.nodes.find((n) => n.name === onward[0]!.node)!;
+    assert.equal(probeIf.type, "n8n-nodes-base.if", `${label}: …the verify-probe check`);
+    assert.ok(probeIf.name.startsWith(VERIFY_PROBE_NODE), `${label}: …the verify-probe check, by name`);
+    const conditions = (probeIf.parameters["conditions"] as { conditions: Array<{ leftValue: string; rightValue: unknown; operator: { operation: string } }> }).conditions;
+    assert.equal(conditions.length, 1);
+    assert.equal(conditions[0]!.leftValue, VERIFY_PROBE_EXPR, `${label}: it branches on the gate's own decision`);
+    assert.equal(conditions[0]!.operator.operation, "true");
+    const probeOnly = [...reachable(wf, probeIf.name, { from: probeIf.name, out: 1 })].filter((n) => n !== probeIf.name);
+    assert.ok(probeOnly.length >= 2, `${label}: a probe is answered`);
+    const harmless = new Set(["n8n-nodes-base.code", RESPOND]);
+    for (const name of probeOnly) {
+      const node = wf.nodes.find((n) => n.name === name)!;
+      assert.ok(harmless.has(node.type), `${label}: a verify probe reaches "${name}" (${node.type}) — it must reach only code + respond nodes`);
+      if (node.type === "n8n-nodes-base.code" && !node.name.startsWith(SEAL_REPLY_NODE)) {
+        assert.doesNotMatch(String(node.parameters["jsCode"]), /\bfetch\b|httpRequest|\$http|helpers\./, `${label}: "${name}" makes no outbound call`);
+      }
+    }
+    assert.ok(probeOnly.some((n) => wf.nodes.find((x) => x.name === n)!.type === RESPOND), `${label}: …and the acknowledgement is sent`);
   }
   // Every reply (other than the refusal) leaves through a seal.
   for (const respond of wf.nodes.filter((n) => n.type === RESPOND && !n.name.startsWith(REJECT_NODE))) {
@@ -87,6 +112,26 @@ test("every blueprint shipped in the repository is gated (generated examples and
   ];
   assert.ok(files.length >= 10, `found ${files.length} blueprints`);
   for (const file of files) assertGated(JSON.parse(fs.readFileSync(file, "utf8")) as Wf, path.basename(file));
+});
+
+test("every shipped Webhook node has a webhookId, so n8n serves it at /webhook/<path> however it is imported", () => {
+  // Without a webhookId n8n registers /webhook/<workflowId>/<node name>/<path>. The editor adds one on a
+  // UI import; `n8n import:workflow` and the REST API do not — found by importing into a real n8n.
+  const dir = path.resolve(import.meta.dirname, "../../../artifacts/n8n-blueprints");
+  const files = [
+    ...fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f)),
+    ...fs.readdirSync(path.join(dir, "generated")).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, "generated", f)),
+  ];
+  const idOf = (wf: Wf, label: string): string => {
+    const hooks = wf.nodes.filter((n) => n.type === WEBHOOK);
+    assert.ok(hooks.length > 0, `${label}: has a Webhook trigger`);
+    for (const hook of hooks) assert.match(String(hook.webhookId ?? ""), /^[\w-]{3,}$/, `${label}: "${hook.name}" has a webhookId`);
+    return String(hooks[0]!.webhookId);
+  };
+  for (const file of files) idOf(JSON.parse(fs.readFileSync(file, "utf8")) as Wf, path.basename(file));
+  const ids = BACKENDS.map((b) => idOf(generateWorkflow(b, {}), b.id));
+  assert.equal(new Set(ids).size, ids.length, "one distinct webhookId per backend");
+  assert.equal(idOf(generateWorkflow(BACKENDS[0]!, { readOnly: true }), "read-only"), ids[0], "stable for a backend: re-importing replaces, never duplicates, the route");
 });
 
 /** A hand-built workflow in n8n's export shape: two responders, raw-webhook lookups in both quote styles. */
@@ -121,10 +166,18 @@ test("wrapping a hand-built workflow gates it, seals each responder, and redirec
   assert.equal(JSON.stringify(original), snapshot, "the input workflow is not mutated");
   assertGated(wf, "hand-built");
 
-  assert.deepEqual(wf.connections[AUTHENTIC_NODE]!.main[0], [{ node: "Is read?", type: "main", index: 0 }], "the workflow's own first node now hangs off the gate");
-  // Two responders ⇒ two seals, each feeding its own responder.
+  // A hand-built workflow has no verify short-circuit of its own, so it is given one: the gate leads to
+  // `Verify probe?`, whose "no" branch is the workflow's own first node and whose "yes" branch is a no-op.
+  assert.deepEqual(wf.connections[AUTHENTIC_NODE]!.main[0], [{ node: VERIFY_PROBE_NODE, type: "main", index: 0 }]);
+  assert.deepEqual(wf.connections[VERIFY_PROBE_NODE]!.main, [
+    [{ node: VERIFY_ACK_NODE, type: "main", index: 0 }],
+    [{ node: "Is read?", type: "main", index: 0 }],
+  ], "the workflow's own first node now hangs off the probe check's 'no' branch");
+  // Three responders (the workflow's two + the verify acknowledgement) ⇒ three seals, one each.
   assert.deepEqual(wf.connections[SEAL_REPLY_NODE], { main: [[{ node: "Respond A", type: "main", index: 0 }]] });
   assert.deepEqual(wf.connections[`${SEAL_REPLY_NODE} 2`], { main: [[{ node: "Respond B", type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections[`${SEAL_REPLY_NODE} 3`], { main: [[{ node: VERIFY_RESPOND_NODE, type: "main", index: 0 }]] });
+  assert.deepEqual(wf.connections[VERIFY_ACK_NODE], { main: [[{ node: `${SEAL_REPLY_NODE} 3`, type: "main", index: 0 }]] });
   assert.deepEqual(wf.connections["Shape"], { main: [[{ node: SEAL_REPLY_NODE, type: "main", index: 0 }]] });
   // Lookups in an expression and in code, single- and double-quoted, now read the OPENED envelope.
   const param = (name: string, key: string) => wf.nodes.find((n) => n.name === name)!.parameters[key] as string;
@@ -146,6 +199,30 @@ test("wrapping is idempotent: a second pass adds nothing and only refreshes the 
   const stale: Wf = { ...once, nodes: once.nodes.map((n) => (n.name === GATEWAY_AUTH_NODE || n.name === SEAL_REPLY_NODE ? { ...n, parameters: { jsCode: "return [];" } } : n)) };
   const refreshed = withGatewayAuth(stale, ids());
   assert.deepEqual(refreshed, once);
+});
+
+test("a workflow wrapped by an earlier release (no verify short-circuit) gains one on the next pass", () => {
+  // Reconstruct the previous shape: gate → the workflow's own first node, no probe check.
+  const current = withGatewayAuth(handBuilt(), ids());
+  const added = new Set([VERIFY_PROBE_NODE, VERIFY_ACK_NODE, VERIFY_RESPOND_NODE, `${SEAL_REPLY_NODE} 3`]);
+  const connections = Object.fromEntries(Object.entries(current.connections).filter(([from]) => !added.has(from)));
+  connections[AUTHENTIC_NODE] = { main: [current.connections[VERIFY_PROBE_NODE]!.main[1]!, current.connections[AUTHENTIC_NODE]!.main[1]!] };
+  const older: Wf = { nodes: current.nodes.filter((n) => !added.has(n.name)), connections };
+  assert.throws(() => assertGated(older, "older"), /authentic branch|verify-probe/, "the older shape is exactly what the invariant rejects");
+
+  let n = 0;
+  const upgraded = withGatewayAuth(older, () => `upgrade-${n++}`);
+  assertGated(upgraded, "upgraded");
+  assert.deepEqual(upgraded.connections[VERIFY_PROBE_NODE]!.main[1], [{ node: "Is read?", type: "main", index: 0 }]);
+  assert.deepEqual(withGatewayAuth(upgraded, ids()), upgraded, "and is stable from then on");
+});
+
+test("a hand-built node already called 'Verify ACK' elsewhere does not collide with the gate's", () => {
+  const wf = handBuilt();
+  wf.nodes.push({ parameters: { jsCode: "return [];" }, id: "id-x", name: VERIFY_ACK_NODE, type: "n8n-nodes-base.code", typeVersion: 2, position: [0, 900] });
+  const wrapped = withGatewayAuth(wf, ids());
+  assert.equal(new Set(wrapped.nodes.map((n) => n.name)).size, wrapped.nodes.length, "node names stay unique");
+  assertGated(wrapped, "name clash");
 });
 
 test("a workflow with no webhook (e.g. a scheduled job) is left exactly as it is", () => {
