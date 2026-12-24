@@ -29,7 +29,7 @@ blueprint that makes it work.
 >
 > Treat it as a preview: the contract is ready, but you must wire and verify the
 > round-trip against your own logging server. See the
-> [CHANGELOG `[Unreleased]`](../CHANGELOG.md) for the canonical maturity wording.
+> [CHANGELOG `[0.4.0]`](../CHANGELOG.md) for the canonical maturity wording.
 
 ## Architecture — stateless lens over an operator-owned log
 

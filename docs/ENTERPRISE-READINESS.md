@@ -138,7 +138,7 @@ evidence pack for auditors; data-residency; a defensible record of who changed w
   narrowing with soft (enable/disable) and hard (require/forbid, locked) mandates,
   enforced server-side, with every mutation semantically audited
   (`docs/FEATURE-GOVERNANCE.md`; UI `artifacts/omniproject/src/components/settings/FeatureGovernance.tsx`;
-  see also the CHANGELOG `[Unreleased]` governance-authorization hardening).
+  see also the CHANGELOG `[0.8.0]` governance-authorization hardening).
 - **Segregation of duties / four-eyes approvals** — maker-checker: sensitive actions
   require a proposer plus a *different* approving admin
   (`artifacts/api-server/src/lib/dual-control.ts`). Business-governance (`pmo`) and
@@ -290,7 +290,7 @@ visibility; cross-programme dependencies; a genuinely lighter PM experience.
   and a programme/portfolio capacity roll-up
   (`artifacts/omniproject/src/components/reports/ResourceHeatmap.tsx`,
   `.../CapacityRollup.tsx`); plus **capacity actuals vs plan** (logged hours vs
-  allocation) added in CHANGELOG `[Unreleased]`.
+  allocation) added in CHANGELOG `[0.8.0]`.
 - **Cross-programme dependency map + RAID** — dependency links by hash fingerprint
   and a portfolio roadmap derived on the fly
   (`artifacts/omniproject/src/components/reports/DependencyLinks.tsx`,

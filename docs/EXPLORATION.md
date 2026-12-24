@@ -20,7 +20,7 @@ historical figure is never mistaken for production reality. Everything in it is:
 > **Maturity: Beta.** Exploration mode and its five tools are functional and
 > covered by unit/component tests, but they are **new and not yet hardened by
 > real-world use**. See [Maturity & known limitations](#maturity--known-limitations)
-> below, and the [CHANGELOG `[Unreleased]`](../CHANGELOG.md) for the canonical
+> below, and the [CHANGELOG `[0.4.0]`](../CHANGELOG.md) for the canonical
 > wording.
 
 ---
