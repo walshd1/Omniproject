@@ -6,6 +6,27 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-24
+
+A **security-hardening** release. It closes every remaining finding from the November 2026 security
+audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)), puts the
+n8n gateway-authentication gate under test against a real n8n on every pull request, and adds one
+backend.
+
+**Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because three
+changes need operator or client action:
+
+- **n8n deployments.** Set the same `BROKER_PSK` on the gateway and on n8n, set
+  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n, and
+  **re-import** your workflow. The bundled compose files now refuse to start without `BROKER_PSK`.
+- **Second-factor enrolment.** Enrolling a passkey or TOTP authenticator needs a fresh login or
+  step-up; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is now a
+  two-call WebAuthn ceremony (`POST /approvals/passkey/options`, then `POST /approvals/passkey`);
+  the old `{ credentialId, publicKeySpki }` body is rejected. Set `WEBAUTHN_RP_ID` /
+  `WEBAUTHN_ORIGIN`. Passkeys already enrolled keep working.
+- **Behind a reverse proxy.** Set `TRUST_PROXY` (the Traefik compose and the k8s manifest now do).
+  Never set it on a directly exposed port.
+
 ### Added
 
 - **`n8n-live`: the gateway-authentication gate is now tested against a real n8n.** A new CI job
@@ -15,8 +36,142 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   (`pnpm --filter @workspace/scripts run verify-n8n-live`, 23 checks): an outsider holding only the
   URL is refused before any backend call; the gateway's probes, a read and a write run end to end with
   sealed replies and the signed-in user's token reaching the backend; a captured request cannot be
-  replayed, altered, re-signed or delivered late. It runs against the pinned image and an n8n 2.x
-  image. Building it surfaced the three workflow defects listed under Fixed.
+  replayed, altered, re-signed or delivered late. It runs against the pinned image
+  (`n8nio/n8n:1.123.61`) and an n8n 2.x image (`2.49.9`, which needs a 1 GB memory limit to start).
+  It covers the generated OpenProject workflow; the other generated workflows and the two
+  hand-maintained ones are covered by structural tests. Building it surfaced the three workflow
+  defects listed under Fixed.
+
+- **XWiki backend (#1119).** XWiki joins the catalogue as its first wiki / knowledge-base backend
+  (spaces ↔ projects, pages ↔ issues over the XWiki REST API, page revisions → history), bringing
+  the catalogue to **43 backends**. Catalogued from the public REST API documentation; not yet run
+  against a live instance.
+
+### Changed
+
+- **Dependencies and images.** Cleared the open Dependabot alerts for `semver`
+  (GHSA-rfgr-cjwv-66j6, moderate — transitive dev/build tooling) and `minimatch` (low) with pnpm
+  overrides (#1116); worked through the npm update backlog (#1114, #1115 and single bumps, including
+  `openid-client` 6.9.1 and `vite` 8.3.7); refreshed the `node:26-bookworm-slim` base-image digest
+  and the n8n image in the Kubernetes manifests (now `1.123.107`; the compose files stay on
+  `1.123.61`, the version CI tests) (#1088, #1111).
+- **Helm chart 0.2.0.** `appVersion` now tracks this release (it had been left at `0.6.0`, which is
+  the image tag the chart uses when `image.tag` is empty). The chart also sets `TRUST_PROXY` when its
+  Ingress is enabled and documents `BROKER_PSK` in `values.yaml`.
+
+### Documentation
+
+- **README and TECHNICAL refreshed for the current feature set (#1118).**
+
+### Fixed
+
+- **Reads through per-user-token n8n workflows reached the backend with no credential.** The gateway
+  puts `payload.userContext.token` in the payload only on writes; on a read the user's credential
+  travels once, as the forwarded `auth` (inside the seal). The generated workflows for backends that
+  act as the signed-in user (OpenProject, GitHub, GitLab, Plane, XWiki, …) call the backend with
+  `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
+  backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
+  nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
+  cleartext `Authorization` header on a sealed request (the signature does not cover it). Confirmed
+  against a real n8n (the backend received `Bearer ` with nothing after it); **re-import the
+  regenerated workflows** to pick it up.
+
+- **A verify probe could run a real action in the hand-maintained n8n workflows.** The gate accepts
+  the Configurator's `{ verify: true }` probe unsigned, which is only safe if a probe is answered with
+  a no-op. Generated workflows did that; `omniproject-core-sync.json` and
+  `omniproject-time-travel.json` had no such branch, so a probe ran the action it named and a captured
+  probe was replayable (no signature, timestamp or nonce applies to it). Every workflow now gets a
+  `Verify probe?` node directly after the gate, branching on the gate's own decision rather than a
+  second reading of the body. Found by running the workflows on a real n8n.
+
+- **Generated n8n workflows 404'd at the documented webhook URL when imported without the editor.**
+  The generated Webhook node had no `webhookId`. n8n's editor adds one on a UI import, but
+  `n8n import:workflow` and the n8n API do not, and n8n then serves the node at
+  `/webhook/<workflow id>/webhook/omniproject` instead of `/webhook/omniproject`. The generator now
+  sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
+
+### Security
+
+- **n8n workflows now authenticate the gateway (audit WEBHOOK-1, High) — action required.** Every
+  generated and bundled n8n workflow begins with a `Gateway auth` gate: it opens the gateway's sealed
+  envelope and verifies its signature, freshness and one-time nonce, and answers `401` to anything
+  else, so knowing the webhook URL no longer grants access to the backend. Replies are sealed too.
+  This also repairs the production n8n path, which could not have worked as shipped: the gateway
+  already required `BROKER_PSK` and sealed its requests outside dev mode, while the workflows read
+  the body as plaintext. **To upgrade:** set the same `BROKER_PSK` on the gateway and on n8n, set
+  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n (the bundled
+  compose / k8s files now do, and require `BROKER_PSK`), and **re-import** your workflow. The gate
+  is tested against a running n8n in CI (the `n8n-live` job, under Added) — still run
+  Configurator → Verify after importing. See `artifacts/n8n-blueprints/README.md`.
+- **Step-up through SAML or OAuth2 must now prove a real re-authentication (audit SAML-1).** A SAML
+  step-up previously never asked the IdP to re-authenticate (the per-call `forceAuthn` option was
+  ignored by the library), so it was a silent SSO round-trip that stamped the session fresh. It now
+  sends `ForceAuthn` and is honoured only when the signed assertion's `AuthnInstant` is recent; OIDC
+  likewise needs a recent `auth_time`. The session's authentication time is the IdP's, not the
+  round-trip's — so an SSO user whose IdP session is older than the step-up window is asked to
+  re-authenticate before enrolling a second factor. OAuth2 providers cannot state this: `auth_time`
+  is used when present, and the new `OAUTH2_STEP_UP_STRICT=true` refuses the round-trip otherwise.
+- **Logout revokes the session server-side (audit M2).** A copied session cookie is refused after
+  logout instead of living on until idle/absolute expiry.
+- **Proxied deployments set `TRUST_PROXY` (audit).** Behind Traefik or an Ingress, every client used
+  to share the proxy's IP, so per-IP login throttling was one global bucket. Set in the Traefik
+  compose and k8s manifest; defaulted in the enterprise compose; explicitly off in the slim compose,
+  which is reached directly. Never set it on a directly exposed port.
+- **Smaller audit fixes.** Residency region rules match on the parsed origin, not a string prefix
+  (F2); log redaction reaches nested secret fields to depth 3 (F3); the security self-check reports
+  SAML replay protection that is off or not strict (SAML-2 — `SAML_STRICT_REPLAY=1` recommended).
+- **CI supply chain (audit CI-1/2/3).** Every GitHub Action is pinned to a commit SHA, the trivy /
+  gitleaks / kubeconform downloads are pinned to committed SHA-256 digests, and branch / tag names no
+  longer reach shell scripts as text. A guard test keeps all three true.
+
+- **`EGRESS_BLOCK_PRIVATE` now holds at connect time on the broker path (audit EGRESS-2, Medium).**
+  The pooled broker connection re-resolves DNS when it connects, and that connect-time check enforced
+  only the link-local/metadata floor — so a broker hostname that resolved publicly at pre-flight and to
+  an internal address at connect (DNS rebinding) could reach private services despite the flag.
+  The connect-time resolver now applies the same private / loopback block, with the same
+  `EGRESS_ALLOWLIST` escape hatch. No change when the flag is off.
+
+- **Second-factor enrolment can no longer be self-minted from a held session (audit H1, High).**
+  Enrolling a passkey or a TOTP authenticator now requires a **fresh proof of identity** — the login
+  itself, a step-up, or (in-app accounts) a password re-check via the new `POST /auth/local/reauth` —
+  inside the step-up window; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is
+  now a **server-verified WebAuthn registration ceremony** (`POST /approvals/passkey/options` →
+  `POST /approvals/passkey`, verified with `@simplewebauthn/server`): the server issues the one-time
+  challenge and stores the key it extracts; the old `{ credentialId, publicKeySpki }` body is rejected.
+  Opt-in `WEBAUTHN_REQUIRE_ATTESTATION` (+ `WEBAUTHN_ATTESTATION_ROOTS`) accepts only attested
+  authenticators and fails closed. **Operators:** set `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` to your
+  site's domain (now documented in `.env.example`); existing enrolled passkeys keep working.
+
+## [0.9.1] — 2026-11-21
+
+A same-day follow-up to 0.9.0. No entries were written at the time; these are reconstructed from
+the release's pull requests.
+
+### Security
+
+- **The 13 open CodeQL code-scanning alerts resolved (#1085).** Polynomial-time regular expressions
+  (OData filter, custom fetch, capability governance); the open-redirect cluster in the auth routes;
+  incomplete string escaping in the markdown helpers; an unvalidated dynamic method call in the
+  column mapper; a file-system race in the debug bundle; and code sanitisation in the mockup preview
+  plugin.
+- **Open dependency advisories cleared (#1084).** Eight moderate and one low.
+
+### Fixed
+
+- **The restore sign-off fix no longer drops settings on trusted paths (#1080).** The 0.9.0 fix for
+  audit RESTORE-1 skipped security settings on every snapshot apply, so config rollback and the
+  operator config-directory load silently lost `brokerUrl`, `backendSource` and the OIDC settings.
+  The skip now applies only to the untrusted `POST /setup/restore` route.
+- **The release workflow works with immutable releases (#1083).** The SBOM and build provenance are
+  attached to the pushed image as OCI referrers instead of being uploaded to the (locked) GitHub
+  Release, and a `backfill-attest` workflow can attest an already-published tag.
+
+## [0.9.0] — 2026-11-21
+
+Reporting engines and surfaces, an interactive-UX wave, opt-in AI features, and the first fixes from the
+November 2026 security audit.
+
+### Added
 
 - **Analytics & agile-reporting engines + surfaces (#927–#941).** A wave of read-only reporting engines
   (pure catalogue modules) with matching SPA report surfaces: burn-up / burn-down / cumulative-flow
@@ -34,6 +189,66 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   `Cmd/Ctrl+Z` and palette actions (#948); an empty-state audit + removal of the dead `sonner`
   dependency (#949); and **board swimlanes** that render a view's optional `groupBy` field as horizontal
   lanes (#950).
+
+### Security
+
+- **Security audit, first fixes (#1073) — entry added retrospectively.** A hostile-actor review
+  ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) found and this
+  release fixed, each with a regression test: an unauthenticated session mint on deployments whose
+  real login is not OIDC (**C1, Critical** — the demo-session fallback keyed on "no OIDC provider"
+  instead of the demo posture); IPv4-mapped / NAT64 IPv6 addresses bypassing the cloud-metadata
+  block on the DNS path (**SSRF-1, High**); `POST /setup/restore` bypassing the dual-control sign-off
+  for security settings (**RESTORE-1, High**); the broker reply parsed with raw `JSON.parse` at the
+  trust boundary (**F1, Low**); and known committed placeholder secrets passing the production
+  session-secret guard (**SECRET-1, Low**).
+
+- **AI-depth capabilities (off by default, single `aiChat` egress seam).** Five additive AI features,
+  all routing through the one governed chokepoint (kill switch → provider readiness → per-role model
+  allowlist → token budget → DLP redaction → SSRF-guarded `safeFetch`):
+  - **`generated` provenance lane.** `ProvenanceBadge` gained an "AI · GENERATED" value (distinct
+    violet lane); ALL AI output (copilot, insights, estimate, rebalance) carries it, so a model's
+    prose/number is never read as a backend fact.
+  - **Bring-your-own self-hosted provider (`openai-compatible`).** A new AI provider kind speaking the
+    OpenAI chat-completions shape with **no default endpoint** (an admin must set a URL, so it can
+    never silently egress to a public model) and an **optional** API key — for enterprises running
+    their own inference (vLLM/LM Studio/LiteLLM/on-prem) that won't send data to a public model.
+  - **Read-only portfolio insights** (`POST /api/ai/insights`, capability `portfolio-insights`). An
+    AI-written status narrative / risk outlook OVER the deterministic derivations — explains the real
+    numbers, never computes or writes them. Reuses the copilot's egress-scoped snapshot, no action
+    surface, injection-hardened.
+  - **AI-assisted estimation** (`POST /api/ai/estimate`, capability `ai-estimate`). Suggests an
+    effort estimate (points/days) + rationale; **advisory only** — the human commits the value, the
+    model never writes. Both boundaries defended: delimited/sanitised input, and the model's own JSON
+    reply defensively coerced (out-of-range/negative/non-numeric → null).
+  - **Agentic rebalancing** (`POST /api/ai/rebalance`, capability `ai-autonomous`; SEPARATE toggle,
+    off by default). **Propose-only** — the gateway never executes. Every step is validated by
+    `toPlan` against the caller's approved, write-capable tool catalogue (invented tool/args dropped;
+    hard cap 5 steps), requires the contributor role, and each proposal is confirmed INDIVIDUALLY by a
+    human via the shared `ActionPlanCard` before running through the existing MCP write path — re-gated
+    by role + write-grants + the fail-closed `authorizeAutonomousWrite` guard.
+- **Broker read-seam data sanitizer (always on).** A new sanitizer wraps every broker read/write at the
+  seam (`broker/sanitizer.ts`, wired in `broker/index.ts` inner to the cache) and repairs malformed
+  backend data to the contract shape — junk numbers → safe defaults, missing required strings → `""`,
+  canonical enums — and strips prototype-pollution keys (`__proto__`/`constructor`/`prototype`) from
+  untyped rows, so no derivation or screen above the seam ever sees a NaN/mis-typed/hostile field.
+  Fail-soft and repair-once (clean data is what gets cached); repairs are tallied per request and
+  surfaced as an `X-OmniProject-Data-Repaired` response header + a subtle SPA "data repaired" badge.
+- **CI SAST + secret-scan + supply-chain attestation.** Added a CodeQL workflow (`security-extended`),
+  a repo-local semgrep taint-scan, and a blocking gitleaks secret-scan job; `pnpm audit` blocks on
+  high/critical. Tagged releases now carry keyless **SLSA build-provenance + a CycloneDX SBOM
+  attestation** (`actions/attest-build-provenance` + `attest-sbom`, Sigstore/OIDC — no signing key).
+- **Mutation testing over the financial-derivation core.** Added a StrykerJS suite
+  (`artifacts/omniproject/stryker.conf.json`) run weekly in CI (`.github/workflows/mutation.yml`),
+  gating test *quality* (not just coverage) on the money/FX math with a property test that pins the
+  currency-fold invariant.
+- **WCAG 2.2 AA accessibility audit + axe regression gate.** A full WCAG 2.2 Level AA audit found and
+  fixed 14 defects (contrast tokens, focus rings, control labels, use-of-colour, status messages), and
+  an axe-core regression gate now runs in the Vitest suite (`docs/ACCESSIBILITY-AUDIT.md`).
+
+## [0.8.0] — 2026-07-11
+
+Everything that landed between 0.6.0 and 0.8.0 (no 0.7.0 was tagged). These entries were written as the
+work merged and are kept in that order, so the section headings repeat.
 
 ### Changed
 
@@ -91,31 +306,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Fixed
 
-- **Reads through per-user-token n8n workflows reached the backend with no credential.** The gateway
-  puts `payload.userContext.token` in the payload only on writes; on a read the user's credential
-  travels once, as the forwarded `auth` (inside the seal). The generated workflows for backends that
-  act as the signed-in user (OpenProject, GitHub, GitLab, Plane, XWiki, …) call the backend with
-  `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
-  backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
-  nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
-  cleartext `Authorization` header on a sealed request (the signature does not cover it). Confirmed
-  against a real n8n (the backend received `Bearer ` with nothing after it); **re-import the
-  regenerated workflows** to pick it up.
-
-- **A verify probe could run a real action in the hand-maintained n8n workflows.** The gate accepts
-  the Configurator's `{ verify: true }` probe unsigned, which is only safe if a probe is answered with
-  a no-op. Generated workflows did that; `omniproject-core-sync.json` and
-  `omniproject-time-travel.json` had no such branch, so a probe ran the action it named and a captured
-  probe was replayable (no signature, timestamp or nonce applies to it). Every workflow now gets a
-  `Verify probe?` node directly after the gate, branching on the gate's own decision rather than a
-  second reading of the body. Found by running the workflows on a real n8n.
-
-- **Generated n8n workflows 404'd at the documented webhook URL when imported without the editor.**
-  The generated Webhook node had no `webhookId`. n8n's editor adds one on a UI import, but
-  `n8n import:workflow` and the n8n API do not, and n8n then serves the node at
-  `/webhook/<workflow id>/webhook/omniproject` instead of `/webhook/omniproject`. The generator now
-  sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
-
 - **Broker-isolation & compose CI guards had real blind spots — now closed and stricter.** The
   broker-isolation guard stripped comments with a naive `indexOf("//")`, which truncated string
   literals at the `//` in a URL — so a genuine vendor token in `"https://n8n.cloud"` was silently
@@ -152,98 +342,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Security
 
-- **n8n workflows now authenticate the gateway (audit WEBHOOK-1, High) — action required.** Every
-  generated and bundled n8n workflow begins with a `Gateway auth` gate: it opens the gateway's sealed
-  envelope and verifies its signature, freshness and one-time nonce, and answers `401` to anything
-  else, so knowing the webhook URL no longer grants access to the backend. Replies are sealed too.
-  This also repairs the production n8n path, which could not have worked as shipped: the gateway
-  already required `BROKER_PSK` and sealed its requests outside dev mode, while the workflows read
-  the body as plaintext. **To upgrade:** set the same `BROKER_PSK` on the gateway and on n8n, set
-  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n (the bundled
-  compose / k8s files now do, and require `BROKER_PSK`), and **re-import** your workflow. Verified
-  against the real gateway signer and n8n's Code-node sandbox code, not against a running n8n — run
-  Configurator → Verify after importing. See `artifacts/n8n-blueprints/README.md`.
-- **Step-up through SAML or OAuth2 must now prove a real re-authentication (audit SAML-1).** A SAML
-  step-up previously never asked the IdP to re-authenticate (the per-call `forceAuthn` option was
-  ignored by the library), so it was a silent SSO round-trip that stamped the session fresh. It now
-  sends `ForceAuthn` and is honoured only when the signed assertion's `AuthnInstant` is recent; OIDC
-  likewise needs a recent `auth_time`. The session's authentication time is the IdP's, not the
-  round-trip's — so an SSO user whose IdP session is older than the step-up window is asked to
-  re-authenticate before enrolling a second factor. OAuth2 providers cannot state this: `auth_time`
-  is used when present, and the new `OAUTH2_STEP_UP_STRICT=true` refuses the round-trip otherwise.
-- **Logout revokes the session server-side (audit M2).** A copied session cookie is refused after
-  logout instead of living on until idle/absolute expiry.
-- **Proxied deployments set `TRUST_PROXY` (audit).** Behind Traefik or an Ingress, every client used
-  to share the proxy's IP, so per-IP login throttling was one global bucket. Set in the Traefik
-  compose and k8s manifest; defaulted in the enterprise compose; explicitly off in the slim compose,
-  which is reached directly. Never set it on a directly exposed port.
-- **Smaller audit fixes.** Residency region rules match on the parsed origin, not a string prefix
-  (F2); log redaction reaches nested secret fields to depth 3 (F3); the security self-check reports
-  SAML replay protection that is off or not strict (SAML-2 — `SAML_STRICT_REPLAY=1` recommended).
-- **CI supply chain (audit CI-1/2/3).** Every GitHub Action is pinned to a commit SHA, the trivy /
-  gitleaks / kubeconform downloads are pinned to committed SHA-256 digests, and branch / tag names no
-  longer reach shell scripts as text. A guard test keeps all three true.
-
-- **`EGRESS_BLOCK_PRIVATE` now holds at connect time on the broker path (audit EGRESS-2, Medium).**
-  The pooled broker connection re-resolves DNS when it connects, and that connect-time check enforced
-  only the link-local/metadata floor — so a broker hostname that resolved publicly at pre-flight and to
-  an internal address at connect (DNS rebinding) could reach private services despite the flag.
-  The connect-time resolver now applies the same private / loopback block, with the same
-  `EGRESS_ALLOWLIST` escape hatch. No change when the flag is off.
-
-- **Second-factor enrolment can no longer be self-minted from a held session (audit H1, High).**
-  Enrolling a passkey or a TOTP authenticator now requires a **fresh proof of identity** — the login
-  itself, a step-up, or (in-app accounts) a password re-check via the new `POST /auth/local/reauth` —
-  inside the step-up window; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is
-  now a **server-verified WebAuthn registration ceremony** (`POST /approvals/passkey/options` →
-  `POST /approvals/passkey`, verified with `@simplewebauthn/server`): the server issues the one-time
-  challenge and stores the key it extracts; the old `{ credentialId, publicKeySpki }` body is rejected.
-  Opt-in `WEBAUTHN_REQUIRE_ATTESTATION` (+ `WEBAUTHN_ATTESTATION_ROOTS`) accepts only attested
-  authenticators and fails closed. **Operators:** set `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` to your
-  site's domain (now documented in `.env.example`); existing enrolled passkeys keep working.
-
-- **AI-depth capabilities (off by default, single `aiChat` egress seam).** Five additive AI features,
-  all routing through the one governed chokepoint (kill switch → provider readiness → per-role model
-  allowlist → token budget → DLP redaction → SSRF-guarded `safeFetch`):
-  - **`generated` provenance lane.** `ProvenanceBadge` gained an "AI · GENERATED" value (distinct
-    violet lane); ALL AI output (copilot, insights, estimate, rebalance) carries it, so a model's
-    prose/number is never read as a backend fact.
-  - **Bring-your-own self-hosted provider (`openai-compatible`).** A new AI provider kind speaking the
-    OpenAI chat-completions shape with **no default endpoint** (an admin must set a URL, so it can
-    never silently egress to a public model) and an **optional** API key — for enterprises running
-    their own inference (vLLM/LM Studio/LiteLLM/on-prem) that won't send data to a public model.
-  - **Read-only portfolio insights** (`POST /api/ai/insights`, capability `portfolio-insights`). An
-    AI-written status narrative / risk outlook OVER the deterministic derivations — explains the real
-    numbers, never computes or writes them. Reuses the copilot's egress-scoped snapshot, no action
-    surface, injection-hardened.
-  - **AI-assisted estimation** (`POST /api/ai/estimate`, capability `ai-estimate`). Suggests an
-    effort estimate (points/days) + rationale; **advisory only** — the human commits the value, the
-    model never writes. Both boundaries defended: delimited/sanitised input, and the model's own JSON
-    reply defensively coerced (out-of-range/negative/non-numeric → null).
-  - **Agentic rebalancing** (`POST /api/ai/rebalance`, capability `ai-autonomous`; SEPARATE toggle,
-    off by default). **Propose-only** — the gateway never executes. Every step is validated by
-    `toPlan` against the caller's approved, write-capable tool catalogue (invented tool/args dropped;
-    hard cap 5 steps), requires the contributor role, and each proposal is confirmed INDIVIDUALLY by a
-    human via the shared `ActionPlanCard` before running through the existing MCP write path — re-gated
-    by role + write-grants + the fail-closed `authorizeAutonomousWrite` guard.
-- **Broker read-seam data sanitizer (always on).** A new sanitizer wraps every broker read/write at the
-  seam (`broker/sanitizer.ts`, wired in `broker/index.ts` inner to the cache) and repairs malformed
-  backend data to the contract shape — junk numbers → safe defaults, missing required strings → `""`,
-  canonical enums — and strips prototype-pollution keys (`__proto__`/`constructor`/`prototype`) from
-  untyped rows, so no derivation or screen above the seam ever sees a NaN/mis-typed/hostile field.
-  Fail-soft and repair-once (clean data is what gets cached); repairs are tallied per request and
-  surfaced as an `X-OmniProject-Data-Repaired` response header + a subtle SPA "data repaired" badge.
-- **CI SAST + secret-scan + supply-chain attestation.** Added a CodeQL workflow (`security-extended`),
-  a repo-local semgrep taint-scan, and a blocking gitleaks secret-scan job; `pnpm audit` blocks on
-  high/critical. Tagged releases now carry keyless **SLSA build-provenance + a CycloneDX SBOM
-  attestation** (`actions/attest-build-provenance` + `attest-sbom`, Sigstore/OIDC — no signing key).
-- **Mutation testing over the financial-derivation core.** Added a StrykerJS suite
-  (`artifacts/omniproject/stryker.conf.json`) run weekly in CI (`.github/workflows/mutation.yml`),
-  gating test *quality* (not just coverage) on the money/FX math with a property test that pins the
-  currency-fold invariant.
-- **WCAG 2.2 AA accessibility audit + axe regression gate.** A full WCAG 2.2 Level AA audit found and
-  fixed 14 defects (contrast tokens, focus rings, control labels, use-of-colour, status messages), and
-  an axe-core regression gate now runs in the Vitest suite (`docs/ACCESSIBILITY-AUDIT.md`).
 - **Config + vault at-rest keys now derive via HKDF (non-breaking).** `config-crypto` and `vault-store`
   previously derived their at-rest master key with a bare `SHA-256(secret)`; both now use the shared
   HKDF `deriveKey` (domain-separated, salted) like the rest of the codebase. The migration is
@@ -742,6 +840,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   aggregation on every unrelated re-render (tab switch, sibling widget settling, every keystroke).
 
   See `docs/archive/reviews/PERF-PATTERNS-REVIEW.md` for the full findings this scoped pass addresses.
+
 ### Security
 
 - **Fixed a silent-failure bug on two SPA admin mutation clients (from the clean-code audit's Theme
@@ -780,6 +879,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   - Fixed a pre-existing `tsc --noEmit` type error in `lib/backend-catalogue/src/view-catalogue.test.ts`
     (an unchecked array index under `noUncheckedIndexedAccess`) found while running the full typecheck
     for this pass.
+
 ### Added
 
 - **"We're a charity" one-click onboarding preset.** A single admin action
@@ -805,6 +905,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
   `Issue`, mirroring how the benefits/CapEx groups were promoted. New report:
   **Portfolio Prioritisation & Funding Funnel** (`components/reports/PortfolioPrioritisation.tsx`),
   wired into the Reports page.
+
 ### Fixed
 
 - **n8n blueprint docs pointed at deleted files; the pre-generated examples had no drift guard.**
@@ -2994,7 +3095,11 @@ backends, with n8n as the exclusive data broker.
   **OmniProject Premium License**. Provided **as is, without warranty**. See
   [LICENSING.md](LICENSING.md).
 
-[Unreleased]: https://github.com/walshd1/Omniproject/compare/0.6.0...HEAD
+[Unreleased]: https://github.com/walshd1/Omniproject/compare/0.10.0...HEAD
+[0.10.0]: https://github.com/walshd1/Omniproject/compare/0.9.1...0.10.0
+[0.9.1]: https://github.com/walshd1/Omniproject/compare/0.9.0...0.9.1
+[0.9.0]: https://github.com/walshd1/Omniproject/compare/0.8.0...0.9.0
+[0.8.0]: https://github.com/walshd1/Omniproject/compare/0.6.0...0.8.0
 [0.6.0]: https://github.com/walshd1/Omniproject/compare/0.4.0...0.6.0
 [0.4.0]: https://github.com/walshd1/Omniproject/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/walshd1/Omniproject/compare/0.2.0...0.3.0
