@@ -157,7 +157,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
 
       - name: Upload gateway raw V8 coverage (shard ${{ matrix.shard }})
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gateway-coverage-v8-${{ matrix.shard }}
           path: artifacts/api-server/coverage/shard-tmp
@@ -828,7 +828,7 @@ jobs:
 
       - name: Upload licence SBOM
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-licences
           path: sbom-licences.json
@@ -918,7 +918,7 @@ jobs:
         run: pnpm exec playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           # Per-shard artifact name — a matrix can't upload three artifacts under one name.
           name: playwright-report-shard-${{ matrix.shard }}
