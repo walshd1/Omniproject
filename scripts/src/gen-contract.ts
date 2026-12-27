@@ -198,7 +198,10 @@ function handleInterface(node: ts.InterfaceDeclaration): void {
   if (node.heritageClauses) {
     for (const h of node.heritageClauses) {
       for (const t of h.types) {
-        if (t.expression.getText() === "Row") additional = true;
+        // TS 7.1: an interface's heritage element is a TypeReferenceNode (`.typeName`);
+        // a class's is an ExpressionWithTypeArguments (`.expression`). Handle both.
+        const ref = ts.isTypeReferenceNode(t) ? t.typeName : t.expression;
+        if (ref.getText() === "Row") additional = true;
       }
     }
   }
