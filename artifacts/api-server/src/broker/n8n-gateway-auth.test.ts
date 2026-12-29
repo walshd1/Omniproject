@@ -120,7 +120,8 @@ async function captureGatewayRequestAs(actor: ActorContext): Promise<{ body: str
     req.on("data", (c) => { raw += c; });
     req.on("end", () => {
       captured = { body: raw, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) };
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ success: true, data: [] }));
+      // Reply the way a conformant broker does under PSK — sealed. The gateway refuses a plaintext reply.
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify({ success: true, data: [] })) }));
     });
   });
   await new Promise<void>((r) => tap.listen(0, () => r()));

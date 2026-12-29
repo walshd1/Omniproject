@@ -301,6 +301,26 @@ async function sendWithFailover(init: BrokerRequestInit): Promise<{ res: BrokerR
   return { res, targets, lastErr };
 }
 
+/** Remove the `userContext` / `__bind` transport keys from a reply, at any depth (bounded; mutates in place —
+ *  the value was just parsed from the wire and is owned by this call). */
+function stripTransportContext(v: unknown, depth: number): void {
+  if (!v || typeof v !== "object" || depth > 8) return;
+  if (Array.isArray(v)) { for (const item of v) stripTransportContext(item, depth + 1); return; }
+  const o = v as Record<string, unknown>;
+  delete o["userContext"];
+  delete o["__bind"];
+  for (const child of Object.values(o)) stripTransportContext(child, depth + 1);
+}
+
+/** True for a value shaped like a gateway REQUEST envelope (never a legitimate reply): it carries the
+ *  forwarded credential or session binding, or an action + payload with no `success` verdict. */
+function looksLikeRequestEnvelope(v: unknown): boolean {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  if ("auth" in o || "__bind" in o) return true;
+  return !("success" in o) && typeof o["action"] === "string" && "payload" in o;
+}
+
 /**
  * Step 4: unwrap the upstream response into the normalized `AdapterResult`,
  * mapping non-2xx / network-level failures onto `BrokerError`, and auditing
@@ -347,15 +367,39 @@ async function unwrapResponse<T>(
     // reply can never pollute an object a caller later merges this data into.
     let json: unknown = {};
     try { json = text ? safeParseJson(text) : {}; } catch { json = {}; }
-    // When PSK is on, a conformant broker encrypts its reply the same way; unwrap
-    // the `{ v, enc }` envelope back to the plaintext result. A non-encrypted body
-    // is left as-is (a broker that doesn't speak PSK simply won't decrypt anyway).
-    if (psk && json && typeof json === "object" && typeof (json as { enc?: unknown }).enc === "string") {
-      const opened = openPayload((json as { enc: string }).enc);
-      json = opened ? safeParseJson(opened) : {};
+    // When PSK is on, the reply must be sealed the same way and must OPEN: the seal is the only thing that
+    // says the reply came from a key-holder. Before this, a plaintext reply was accepted as backend data
+    // and a sealed reply that failed to open was reported as a successful empty result, so anyone able to
+    // answer on the hop could feed the gateway fabricated data, or have a failed write shown as saved
+    // (security audit BRK-3). `BROKER_ALLOW_PLAINTEXT_REPLY=true` restores the old leniency for a broker
+    // that accepts sealed requests but cannot seal replies.
+    if (psk) {
+      const enc = json && typeof json === "object" ? (json as { enc?: unknown }).enc : undefined;
+      if (typeof enc === "string") {
+        const opened = openPayload(enc);
+        if (opened === null) {
+          audit("error", res.status, { reply: "sealed reply did not open" });
+          throw new BrokerError("unavailable", "broker reply could not be opened");
+        }
+        try { json = safeParseJson(opened); } catch { json = null; }
+        // The request and the reply are sealed under the same key, so a captured sealed REQUEST replayed
+        // as the reply opens too — and it carries the original caller's bearer token. A reply is never
+        // request-shaped; refuse one that is rather than hand it back as data.
+        if (looksLikeRequestEnvelope(json)) {
+          audit("error", res.status, { reply: "request envelope reflected as reply" });
+          throw new BrokerError("unavailable", "broker reply was not a reply");
+        }
+      } else if (!isTruthy(process.env["BROKER_ALLOW_PLAINTEXT_REPLY"])) {
+        audit("error", res.status, { reply: "not sealed" });
+        throw new BrokerError("unavailable", "broker reply was not sealed");
+      }
     }
     const result: AdapterResult<T> =
       json && typeof json === "object" && "success" in json ? (json as AdapterResult<T>) : { success: true, data: json as T };
+    // The gateway's own transport context must never come back as record data. A store that persisted the
+    // whole write payload (OmniStore did, before security audit BRK-1) holds the writer's `userContext` —
+    // bearer token included — inside its rows; drop it from anything a backend returns.
+    stripTransportContext(result.data, 0);
     audit(result.success === false ? "error" : "success", res.status, result.success === false ? { message: result.message } : undefined);
     return result;
   } catch (err) {

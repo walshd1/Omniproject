@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { processBrokerCall, backend, type BrokerBackend } from "./reference-broker-blueprint";
 import { signBrokerRequest, signBrokerResponse, __resetBrokerHmac, type CanonicalRequest } from "../lib/broker-hmac";
 import { updateSettings } from "../lib/settings";
+import { sealPayload } from "../lib/broker-psk";
 import type { ActorContext } from "./types";
 
 /**
@@ -96,7 +97,8 @@ test("F2: with PSK on, a session-bound request carries no identity/bind in clear
     req.on("end", () => {
       captured.push({ body: raw, headers: req.headers });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ success: true, data: [], message: null }));
+      // Sealed, as a conformant broker replies under PSK (the gateway refuses a plaintext reply).
+      res.end(JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify({ success: true, data: [], message: null })) }));
     });
   });
   await new Promise<void>((r) => record.listen(0, () => r()));
