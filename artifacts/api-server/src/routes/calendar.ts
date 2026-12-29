@@ -3,7 +3,7 @@ import { getTasks, getTask } from "../lib/data";
 import { allIssues } from "../lib/portfolio-reads";
 import { getSession } from "./auth";
 import { scopeForReq } from "../lib/rbac";
-import { assertTaskScope } from "../lib/project-scope";
+import { assertTaskScope, ownerTokens } from "../lib/project-scope";
 import { withBrokerErrors } from "../broker";
 import { tasksToIcsEvents, issuesToIcsEvents } from "../lib/calendar-feed";
 import { buildIcs } from "../lib/ical";
@@ -32,7 +32,7 @@ router.get("/calendar.ics", (req, res) =>
     const session = getSession(req);
     const taskId = typeof req.query["taskId"] === "string" ? req.query["taskId"] : undefined;
     const issueId = typeof req.query["issueId"] === "string" ? req.query["issueId"] : undefined;
-    const whoami = [session?.email, session?.name, session?.sub].filter((x): x is string => typeof x === "string" && !!x);
+    const whoami = ownerTokens(session);
 
     let events;
     let name = "OMNI";
@@ -113,7 +113,7 @@ router.get("/calendar/push.json", (req, res) =>
     if (!sub) { res.status(401).json({ error: "not authenticated" }); return; }
     const grant = getCalendarPush(sub);
     if (!grant.granted) { res.status(403).json({ error: "calendar push not granted", grant }); return; }
-    const whoami = [session?.email, session?.name, sub].filter((x): x is string => typeof x === "string" && !!x);
+    const whoami = ownerTokens(session);
     // `scope:"all"` on the grant only widens the feed for a principal who ACTUALLY holds portfolio scope —
     // exactly as GET /calendar.ics gates it. getTasks is scope-blind, so trusting the caller-set grant value
     // alone would fold every tenant's tasks into the pushed feed (a scoped caller falls back to their own).

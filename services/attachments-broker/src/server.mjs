@@ -25,6 +25,14 @@ const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024;
 
 export class BodyTooLargeError extends Error {}
 
+/** Percent-decode a path segment. A malformed escape (`%zz`) makes decodeURIComponent THROW; an uncaught
+ *  throw in an async request handler is an unhandled rejection, which ends the process — so one
+ *  unauthenticated `GET /portal/%zz` took the whole sidecar down (security audit BRK-5). A segment that
+ *  doesn't decode is simply not a valid key. */
+function decodeKey(segment) {
+  try { return decodeURIComponent(segment); } catch { return ""; }
+}
+
 /** Buffer the request body, rejecting past `limit` bytes (declared content-length AND actual stream). */
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -88,7 +96,7 @@ export function createHandler(opts) {
     const portal = path.match(/^\/portal\/([^/?#]+)$/);
     if (portal) {
       if (method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
-      const key = decodeURIComponent(portal[1]);
+      const key = decodeKey(portal[1]);
       if (!isValidKey(key)) return send(res, 400, { error: "invalid key" }, cors);
       if (!ticketSecret) return send(res, 503, { error: "portal disabled (no ticket secret)" }, cors);
       const op = method === "PUT" ? "put" : method === "GET" ? "get" : null;
@@ -134,7 +142,7 @@ export function createHandler(opts) {
     const blob = path.match(/^\/blob\/([^/?#]+)$/);
     if (blob) {
       if (token && !bearerOk(req.headers["authorization"], token)) return send(res, 401, { error: "unauthorized" });
-      const key = decodeURIComponent(blob[1]);
+      const key = decodeKey(blob[1]);
       if (!isValidKey(key)) return send(res, 400, { error: "invalid key" });
       try {
         if (method === "HEAD") {
@@ -194,8 +202,19 @@ export function main() {
     console.warn(`attachments-broker: WARNING — server plane UNAUTHENTICATED (ATTACHMENTS_BROKER_ALLOW_ANON=1) on ${host}:${port}`);
   }
   const store = createFsStore(dir);
-  const handler = createHandler({ store, token: token || undefined, ticketSecret: ticketSecret || undefined, allowedOrigin, scan });
-  createServer((req, res) => void handler(req, res)).listen(port, host, () => {
+  // The upload size cap. Documented and set by the gateway's compose files, but never read here before —
+  // the sidecar always used its built-in default whatever the operator configured.
+  const configuredMax = Number(process.env["ATTACHMENTS_MAX_BYTES"]);
+  const maxBytes = Number.isFinite(configuredMax) && configuredMax > 0 ? Math.floor(configuredMax) : undefined;
+  const handler = createHandler({ store, token: token || undefined, ticketSecret: ticketSecret || undefined, allowedOrigin, scan, ...(maxBytes ? { maxBytes } : {}) });
+  // A request must never be able to end the process: anything the handler lets escape becomes a 500.
+  const safe = (req, res) => {
+    handler(req, res).catch(() => {
+      if (!res.headersSent) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: "internal error" })); }
+      else res.destroy();
+    });
+  };
+  createServer(safe).listen(port, host, () => {
     const av = scan.clamavAddress ? `clamav=${scan.clamavAddress}${scan.failOpen ? " (fail-open)" : ""}` : "clamav=off";
     // eslint-disable-next-line no-console
     console.log(`attachments-broker listening on ${host}:${port} (dir=${dir}, portal=${ticketSecret ? "on" : "off"}, cors=${allowedOrigin}, scan=heuristic+${av})`);

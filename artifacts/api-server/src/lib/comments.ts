@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { envInt } from "./env-config";
 import { sharedKv } from "./shared-state";
 import { safeParseJson } from "./safe-json";
@@ -37,6 +37,21 @@ const PREFIX = "comments:";
 // Per-room comment retention cap (oldest trimmed beyond it). Tunable for storage-governance needs.
 const MAX_PER_ROOM = envInt("COMMENTS_MAX_PER_ROOM", 500, { min: 1 });
 const TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90-day soft retention in the ephemeral seam (bounds Redis growth)
+
+/** Comments one account may post per hour across ALL rooms (`COMMENTS_MAX_PER_USER_HOUR`, default 300;
+ *  0 disables). Rooms are capped individually, but room ids are caller-chosen, so the per-room cap alone
+ *  does not bound what one writer can put into the shared store. */
+const maxPerUserHour = (): number => envInt("COMMENTS_MAX_PER_USER_HOUR", 300, { min: 0 });
+
+/** Count one comment against the author's hourly budget; false once the budget is spent. */
+export async function withinCommentBudget(sub: string, now: number = Date.now()): Promise<boolean> {
+  const max = maxPerUserHour();
+  if (max === 0) return true;
+  // A fixed clock-hour bucket (the hour is in the key), so steady use never accumulates across hours.
+  const HOUR = 60 * 60 * 1000;
+  const key = `commentbudget:${createHash("sha256").update(sub).digest("hex").slice(0, 32)}:${Math.floor(now / HOUR)}`;
+  return (await sharedKv.incr(key, 1, { ttlMs: HOUR })) <= max;
+}
 
 const keyOf = (roomId: string, id: string) => `${PREFIX}${roomId}:${id}`;
 const roomPrefix = (roomId: string) => `${PREFIX}${roomId}:`;
@@ -93,14 +108,19 @@ export async function listComments(roomId: string): Promise<Comment[]> {
   const entries = await sharedKv.list(roomPrefix(roomId));
   return entries
     .map((e) => safeParse(e.value))
-    .filter((c): c is Comment => !!c)
+    // The listing is by key PREFIX, so it can also match rows of a room whose id merely starts with this
+    // one. Only rows stamped with exactly this room belong to it (security audit F1).
+    .filter((c): c is Comment => !!c && c.roomId === roomId)
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1));
 }
 
 /** Read a single comment (for the authorization check on delete). */
 export async function getComment(roomId: string, commentId: string): Promise<Comment | null> {
   const raw = await sharedKv.get(keyOf(roomId, commentId));
-  return raw ? safeParse(raw) : null;
+  const comment = raw ? safeParse(raw) : null;
+  // `<roomId>:<commentId>` is a plain concatenation, so a crafted id containing ":" can address a row of
+  // ANOTHER room. The stored room is the truth.
+  return comment && comment.roomId === roomId && comment.id === commentId ? comment : null;
 }
 
 /** Delete a comment. Returns the deleted comment, or null if it didn't exist. */

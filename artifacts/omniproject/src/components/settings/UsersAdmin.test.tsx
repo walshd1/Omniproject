@@ -241,3 +241,48 @@ describe("UsersAdmin — delete", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "DELETE FAILED", variant: "destructive" })));
   });
 });
+
+describe("UsersAdmin — confirm-it's-you before changing accounts", () => {
+  beforeEach(() => {
+    role = "admin";
+    usersData = { available: true, users: [user()] };
+    updateMode = "ok";
+    toast.mockClear();
+    updateUser.mockClear();
+  });
+
+  it("shows the re-auth prompt when the gateway refuses a stale session, then repeats the action", async () => {
+    const { ReauthRequiredError } = await import("../../lib/reauth");
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      updateUser.mockImplementationOnce(async () => { throw new ReauthRequiredError("password"); });
+      renderWithProviders(<UsersAdmin />);
+      fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+
+      const prompt = await screen.findByTestId("reauth-prompt");
+      expect(prompt.textContent).toContain("Changing sign-in accounts needs a recent sign-in");
+      expect(toast).not.toHaveBeenCalled(); // a re-auth demand is a prompt, not an error toast
+      expect(updateUser).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "hunter2-hunter2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+      await waitFor(() => expect(updateUser).toHaveBeenCalledTimes(2));
+      expect(updateUser).toHaveBeenLastCalledWith("local:1", { active: false });
+      expect(fetchMock).toHaveBeenCalledWith("/api/auth/local/reauth", expect.objectContaining({ method: "POST" }));
+      await waitFor(() => expect(screen.queryByTestId("reauth-prompt")).toBeNull());
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("cancelling the prompt does not repeat the action", async () => {
+    const { ReauthRequiredError } = await import("../../lib/reauth");
+    updateUser.mockImplementationOnce(async () => { throw new ReauthRequiredError("step_up"); });
+    renderWithProviders(<UsersAdmin />);
+    fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+    await screen.findByTestId("reauth-prompt");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("reauth-prompt")).toBeNull());
+    expect(updateUser).toHaveBeenCalledTimes(1);
+  });
+});

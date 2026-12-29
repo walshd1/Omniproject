@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { getSession } from "./auth";
 import { requireRole, hasRole } from "../lib/rbac";
-import { addComment, listComments, getComment, deleteComment, type Comment } from "../lib/comments";
+import { addComment, listComments, getComment, deleteComment, withinCommentBudget, type Comment } from "../lib/comments";
 import { getNotifyBus } from "../lib/notify-bus";
 import { getBroker, contextFromReq } from "../broker";
 import { guardRoomScope } from "../lib/room-scope";
@@ -59,6 +59,12 @@ router.post("/comments/:roomId", requireRole("contributor"), async (req: Request
 
   const session = getSession(req);
   const author = { sub: session?.sub ?? "unknown", label: session?.name || session?.email || session?.sub || "unknown" };
+  // Each ROOM is capped, but a writer can name any number of rooms; this bounds how much one account can
+  // add to the shared store per hour whatever rooms it spreads the comments over (security audit F7).
+  if (!(await withinCommentBudget(author.sub))) {
+    res.status(429).set("Retry-After", "3600").json({ error: "comment limit reached for this hour", code: "comment_budget" });
+    return;
+  }
   const comment = await addComment(roomId, author, body, Date.now());
 
   dispatchMentions(comment);

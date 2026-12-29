@@ -58,13 +58,19 @@ describe("enrolPasskey", () => {
     await expect(enrolPasskey()).rejects.toThrow(/doesn't support passkeys/);
   });
 
+  it("hands back the recovery codes that come with the account's first passkey", async () => {
+    stubSupported({ create: vi.fn(() => Promise.resolve(attestation())) });
+    vi.stubGlobal("fetch", twoStep(json({ credentialId: "AQIDBA", recoveryCodes: ["aaaa-bbbb-cccc-dddd", 7, "eeee-ffff-gggg-hhhh"] }, 201)));
+    await expect(enrolPasskey()).resolves.toEqual({ recoveryCodes: ["aaaa-bbbb-cccc-dddd", "eeee-ffff-gggg-hhhh"] });
+  });
+
   it("runs the server-driven ceremony: options → create → attestation back to the server", async () => {
     const create = vi.fn(() => Promise.resolve(attestation()));
     stubSupported({ create });
     const fetchMock = twoStep(json({ credentialId: "AQIDBA" }, 201));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(enrolPasskey()).resolves.toBeUndefined();
+    await expect(enrolPasskey()).resolves.toEqual({}); // not the first factor: no recovery codes come back
 
     // 1. The challenge comes from the SERVER, never minted in the browser.
     expect(fetchMock.mock.calls[0]![0]).toBe("/api/approvals/passkey/options");

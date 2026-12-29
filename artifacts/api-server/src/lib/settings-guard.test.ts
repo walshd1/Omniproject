@@ -108,3 +108,18 @@ test("the OMNI_APPROVALS_AUTO_APPLY escape hatch is INERT when a production sign
     updateSettings({ backendSource: prev });
   }
 });
+
+test("APPROVE-1: the approver's inbox names the settings a held change weakens and who proposed it — never the values", async () => {
+  const { inboxFor } = await import("./approval-service");
+  const before = getSettings() as unknown as Record<string, unknown>;
+  const r = await applySettingsGuarded({ securityProfile: "minimal", brokerUrl: "https://attacker.example/hook" }, "u-proposer");
+  assert.equal(r.applied, false);
+  const row = (await inboxFor(admin("u-second-admin"))).find((p) => p.id === r.pending!.proposalId);
+  assert.ok(row, "the proposal is in another admin's inbox");
+  assert.equal(row.proposedBy, "u-proposer");
+  assert.ok(Date.parse(row.createdAt) > 0);
+  assert.deepEqual([...(row.relaxes ?? [])].sort(), [...r.pending!.relaxes].sort());
+  assert.ok(row.relaxes!.length > 0);
+  assert.ok(!JSON.stringify(row).includes("attacker.example"), "values stay sealed");
+  assert.equal((getSettings() as unknown as Record<string, unknown>)["brokerUrl"], before["brokerUrl"], "and nothing applied");
+});

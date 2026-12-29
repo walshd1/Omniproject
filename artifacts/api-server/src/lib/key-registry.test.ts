@@ -143,3 +143,23 @@ test("sanitizeSharedSnapshot clamps a far-future lockout, drops proto keys, unkn
   assert.ok(clean.userRevokedAt["u-attack"]! <= now + 5 * 60_000, "far-future revoke instant is clamped");
   assert.equal("polluted" in ({} as Record<string, unknown>), false);
 });
+
+test("AUDITKEY-1: gateway-only keys are never derived from the broker's shared key", async () => {
+  const { createHmac } = await import("node:crypto");
+  const saved = { a: process.env["AUDIT_KEY"], p: process.env["PROVENANCE_KEY"], b: process.env["BROKER_PSK"], s: process.env["SESSION_SECRET"] };
+  try {
+    delete process.env["AUDIT_KEY"]; delete process.env["PROVENANCE_KEY"];
+    process.env["BROKER_PSK"] = "shared-with-the-broker";
+    process.env["SESSION_SECRET"] = "gateway-only-secret";
+    const from = (master: string, name: string) => createHmac("sha256", master).update(`${name}:v1`).digest("hex");
+    for (const name of ["audit", "provenance", "session"]) {
+      assert.notEqual(derivedKey(name, 1), from("shared-with-the-broker", name), `${name} must not come from BROKER_PSK`);
+      assert.equal(derivedKey(name, 1), from("gateway-only-secret", name));
+    }
+    assert.equal(derivedKey("broker", 1), from("shared-with-the-broker", "broker"), "the broker key still does");
+  } finally {
+    for (const [k, v] of [["AUDIT_KEY", saved.a], ["PROVENANCE_KEY", saved.p], ["BROKER_PSK", saved.b], ["SESSION_SECRET", saved.s]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});

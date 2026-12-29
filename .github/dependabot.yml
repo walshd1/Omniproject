@@ -22,7 +22,7 @@ updates:
       # HOLD n8n on the 1.x line. n8n is the REFERENCE BROKER: the bundled workflow
       # blueprints, the generated blueprint generator, and the published broker contract
       # were all built and verified against 1.x, and every compose profile + both k8s
-      # manifests pin the same 1.123.61 on purpose ("matching every compose profile").
+      # manifests pin the same 1.x release on purpose ("matching every compose profile").
       #
       # A major bump cannot be judged by CI here, and that is the trap: #995 (1.123.61 →
       # 2.32.6) passed all 27 checks while touching ONLY the two k8s manifests — nothing in

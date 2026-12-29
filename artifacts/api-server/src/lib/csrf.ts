@@ -36,6 +36,15 @@ const CSRF_COOKIE = "omni_csrf";
 const SESSION_COOKIE = "omni_session";
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/**
+ * Sign-in endpoints a browser form can post to before any session exists. The guard below only covered
+ * requests that already carry a session cookie, so a cross-site form could post an ATTACKER's username
+ * and password here and sign the victim's browser into the attacker's account — login CSRF (security
+ * audit AUTHN-11). These get the Origin check with no session. Endpoints an identity provider posts to
+ * from its own origin (the SAML callback) are deliberately not listed.
+ */
+const SIGN_IN_PATHS = new Set(["/api/auth/local", "/api/auth/local/bootstrap", "/api/auth/magic/request"]);
+
 /** Off-switch for emergencies / unusual proxies (logged at boot by the self-check). */
 function disabled(): boolean {
   return envFlag("CSRF_DISABLED");
@@ -94,7 +103,18 @@ export function csrfGuard(req: Request, res: Response, next: NextFunction): void
   // reaches a mutation handler — the guard's scope filter must agree or it silently skips CSRF there.
   if (SAFE.has(req.method) || disabled() || !req.path.toLowerCase().startsWith("/api")) { next(); return; }
   // Only ambient-cookie requests are CSRF-able; bearer/secret callers carry no session cookie.
-  if (!req.signedCookies?.[SESSION_COOKIE]) { next(); return; }
+  if (!req.signedCookies?.[SESSION_COOKIE]) {
+    // …except signing in, where the thing being forged is the session itself.
+    if (SIGN_IN_PATHS.has(req.path.toLowerCase().replace(/\/+$/, ""))) {
+      const from = announcedOrigin(req);
+      if (from && !allowedOrigins(req).has(from)) {
+        res.status(403).json({ error: "CSRF: cross-origin sign-in rejected" });
+        return;
+      }
+    }
+    next();
+    return;
+  }
 
   // 1) Origin/Referer must be us, if the request announces one.
   const origin = announcedOrigin(req);

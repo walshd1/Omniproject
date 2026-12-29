@@ -33,6 +33,9 @@ autoscaling:
   enabled: false  # enable AFTER setting config.REDIS_URL (e.g. Memorystore) — see values.yaml.
 
 config:
+  # The external Application Load Balancer appends "<client-ip>, <load-balancer-ip>" to X-Forwarded-For:
+  # two hops. With the chart's default of one, every user would be seen as the load balancer's address.
+  TRUST_PROXY: "2"
   # BigQuery/GCS ports read the project + location from the environment.
   GOOGLE_CLOUD_PROJECT: "PROJECT_ID"
   BIGQUERY_LOCATION: "US"

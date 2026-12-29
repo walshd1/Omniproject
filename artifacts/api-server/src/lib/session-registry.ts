@@ -15,6 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { sharedKv } from "./shared-state";
+import { envInt } from "./env-config";
 
 interface Entry { first: number; last: number }
 const users = new Map<string, Map<string, Entry>>();
@@ -203,7 +204,11 @@ export function checkSequence(salt: string, seq: number, now: number): SeqVerdic
 // seq-mark cross-replica pattern, so signing a device out propagates fleet-wide rather than staying on the
 // replica that served the request. The raw per-session salt is the id key here but NEVER leaves the server;
 // callers identify a session by `sessionPublicId` (a non-reversible SHA-256 handle).
-interface DirEntry { first: number; last: number; ua?: string; ip?: string; revoked?: boolean }
+interface DirEntry {
+  first: number; last: number; ua?: string; ip?: string; revoked?: boolean;
+  /** When this replica last got an ANSWER from the fleet about a revoke marker for this session. */
+  checkedAt?: number;
+}
 const directory = new Map<string, Map<string, DirEntry>>();
 
 /** A session as surfaced to its owner. `id` is the non-reversible public handle, not the raw salt. */
@@ -286,32 +291,57 @@ export function revokeOtherSessions(sub: string, keepPublicId: string): number {
   return n;
 }
 
-/** Fire-and-forget on FIRST sight of an unknown (sub,sid) on this replica: if the fleet holds a revoke
- *  marker for it, seed a revoked entry so its NEXT request reads as signed-out (mirrors reconcileFirstSight). */
+/** How long this replica trusts its last answer from the fleet about one session before asking again
+ *  (`SESSION_REVOKE_RECHECK_SECONDS`, default 15). This is the longest a revoke made on another replica can
+ *  take to land here. */
+const revokeRecheckMs = (): number => envInt("SESSION_REVOKE_RECHECK_SECONDS", 15, { min: 1 }) * 1000;
+
+/** Fleet checks in flight, by session id — one read per session however many requests are waiting on it. */
+const revokeChecks = new Map<string, Promise<void>>();
+
+/**
+ * Ask the fleet whether a revoke marker exists for (sub,sid) and fold the answer into this replica's
+ * directory. One read at a time per session. An ANSWER stamps `checkedAt`; a failed read stamps nothing,
+ * so the next request asks again — a store hiccup can no longer leave a revoked session live here for the
+ * rest of its life (security audit AUTHN-8).
+ */
 function reconcileRevoke(sub: string, sid: string, now: number): void {
-  if (!fleetDeclared()) return;
-  void (async () => {
+  if (!fleetDeclared() || revokeChecks.has(sid)) return;
+  const check = (async () => {
     try {
       const raw = await sharedKv.get(REVOKE_PREFIX + sid);
-      if (raw == null) return;
       let map = directory.get(sub);
       if (!map) { map = new Map(); directory.set(sub, map); }
       const cur = map.get(sid);
-      if (cur) cur.revoked = true;
-      else map.set(sid, { first: now, last: now, revoked: true });
-    } catch { /* best-effort */ }
+      if (raw != null) {
+        if (cur) cur.revoked = true;
+        else map.set(sid, { first: now, last: now, revoked: true });
+      } else if (cur) {
+        cur.checkedAt = Date.now();
+      }
+    } catch { /* no answer: checkedAt stays unset, the next request retries */ }
+    finally { revokeChecks.delete(sid); }
   })();
+  revokeChecks.set(sid, check);
 }
 
-/** Whether a session (by sub+salt) has been revoked. Sync per-replica check on the auth hot-path; on first
- *  sight of an unknown session in a fleet, kicks an async reconcile so a revoke that landed elsewhere is
- *  caught on the next request. Checked in readSession — a revoked session reads as signed-out. */
+/** The fleet check now in flight for a session, if any — awaited by the request gate so a session this
+ *  replica cannot yet vouch for is not served before the fleet has answered. */
+export function pendingRevokeCheck(sid: string): Promise<void> | undefined {
+  return revokeChecks.get(sid);
+}
+
+/** Whether a session (by sub+salt) has been revoked. Sync per-replica check on the auth hot-path. In a
+ *  declared fleet it also (re)asks the shared store whenever this replica has no recent answer for the
+ *  session — on first sight, after a failed read, and every `SESSION_REVOKE_RECHECK_SECONDS` — so a revoke
+ *  made on another replica lands here too, not only on replicas that had never seen the session.
+ *  Checked in readSession — a revoked session reads as signed-out. */
 export function isSessionRevoked(sub: string, sid: string, now: number): boolean {
   const e = directory.get(sub)?.get(sid);
   if (e?.revoked) return true;
-  if (!e) reconcileRevoke(sub, sid, now);
+  if (fleetDeclared() && (e?.checkedAt === undefined || now - e.checkedAt >= revokeRecheckMs())) reconcileRevoke(sub, sid, now);
   return false;
 }
 
 /** Test-only: clear the registry. */
-export function __resetSessionRegistry(): void { users.clear(); seqs.clear(); directory.clear(); }
+export function __resetSessionRegistry(): void { users.clear(); seqs.clear(); directory.clear(); revokeChecks.clear(); }

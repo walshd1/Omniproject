@@ -58,3 +58,42 @@ test("the store is disabled (empty, no throw) when no OMNI_CONFIG_DIR is set", (
   store.putArtifact<Board>("whiteboard", { kind: "org" }, { id: "z", name: "N" }); // no-op, no throw
   assert.equal(store.getArtifact<Board>("whiteboard", { kind: "org" }, "z"), null);
 });
+
+test("F5: ids that differ only in a special character never share a file", () => {
+  const victim = { kind: "user" as const, sub: "jo_smith@corp.io" };
+  const lookalike = { kind: "user" as const, sub: "jo+smith@corp.io" };
+  store.putArtifact<Board>("whiteboard", victim, { id: "v", name: "Victim private" });
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", lookalike), [], "the look-alike account sees nothing");
+  store.putArtifact<Board>("whiteboard", lookalike, { id: "l", name: "Lookalike" });
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", victim).map((b) => b.id), ["v"], "and cannot overwrite it");
+  // Same for projects, and for two ids that are BOTH altered.
+  store.putArtifact<Board>("whiteboard", { kind: "project", projectId: "a/b" }, { id: "1", name: "slash" });
+  store.putArtifact<Board>("whiteboard", { kind: "project", projectId: "a:b" }, { id: "2", name: "colon" });
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", { kind: "project", projectId: "a_b" }), []);
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", { kind: "project", projectId: "a/b" }).map((b) => b.id), ["1"]);
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", { kind: "project", projectId: "a:b" }).map((b) => b.id), ["2"]);
+  // An id made of filename-safe characters keeps its plain name (no file moves on upgrade).
+  const names = fs.readdirSync(path.join(dir, "artifacts", "whiteboard")).sort();
+  assert.ok(names.includes("user-jo_smith@corp.io.json"));
+  assert.equal(names.filter((n) => n.includes("~")).length, 3);
+  // A very long id is not truncated into its neighbour's file either.
+  const long = "x".repeat(260);
+  store.putArtifact<Board>("whiteboard", { kind: "user", sub: long + "A" }, { id: "la", name: "A" });
+  assert.deepEqual(store.listArtifacts<Board>("whiteboard", { kind: "user", sub: long + "B" }), []);
+});
+
+test("F5: a portfolio sweep recovers the REAL scope of a hashed-name collection and can write back to it", () => {
+  const scope = { kind: "user" as const, sub: "auth0|64f0c0ffee" };
+  store.putArtifact<Board>("whiteboard", scope, { id: "a", name: "A" });
+  store.putArtifact<Board>("whiteboard", { kind: "user", sub: "plain" }, { id: "p", name: "P" });
+  const all = store.listAllArtifactCollections<Board>("whiteboard");
+  assert.deepEqual(all.map((c) => c.scope).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))), [{ kind: "user", sub: "auth0|64f0c0ffee" }, { kind: "user", sub: "plain" }]);
+  const found = all.find((c) => c.scope.kind === "user" && c.scope.sub === scope.sub)!;
+  store.putArtifact<Board>("whiteboard", found.scope, { id: "a", name: "A2" });
+  assert.equal(store.getArtifact<Board>("whiteboard", scope, "a")?.name, "A2");
+  // A hashed-name file moved under another name is not accepted as that other scope's collection.
+  const typeDir = path.join(dir, "artifacts", "whiteboard");
+  const hashed = fs.readdirSync(typeDir).find((n) => n.includes("~"))!;
+  fs.copyFileSync(path.join(typeDir, hashed), path.join(typeDir, "user-someone~0123456789abcdef.json"));
+  assert.equal(store.listAllArtifactCollections<Board>("whiteboard").length, 2);
+});

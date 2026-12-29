@@ -5,9 +5,8 @@ import {
   type PublicKeyCredentialCreationOptionsJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { decodeAttestationObject, decodeCredentialPublicKey, cose } from "@simplewebauthn/server/helpers";
-import { envFlag } from "./env";
 import {
-  AssertionError, credentialsFor, issueChallenge, registerCredential, takeChallenge, type PasskeyCredential,
+  AssertionError, attestationRequired, credentialsFor, issueChallenge, registerCredential, takeChallenge, type PasskeyCredential,
 } from "./passkey";
 
 /**
@@ -36,8 +35,7 @@ export const webauthnRpId = (): string => process.env["WEBAUTHN_RP_ID"]?.trim() 
 export const webauthnOrigin = (): string => process.env["WEBAUTHN_ORIGIN"]?.trim() || `https://${webauthnRpId()}`;
 const rpName = (): string => process.env["BRAND_APP_NAME"]?.trim() || "OmniProject";
 
-/** Must enrolment present a verifiable, trust-anchored attestation (hardware-backed key)? Default: no. */
-export const attestationRequired = (): boolean => envFlag("WEBAUTHN_REQUIRE_ATTESTATION");
+export { attestationRequired };
 
 const registrationScope = (sub: string): string => `passkey-register:${sub}`;
 const ES256 = cose.COSEALG.ES256; // the only algorithm the assertion verifier (lib/passkey) accepts

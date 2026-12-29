@@ -1303,7 +1303,7 @@ function validateDigestDelivery(value: unknown): void {
     throw new SettingsValidationError(`digestDelivery.emailRecipients must have at most ${MAX_DIGEST_RECIPIENTS} entries`);
   }
   for (const r of emailRecipients as string[]) {
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r.trim())) {
+    if (!isPlausibleEmail(r.trim())) {
       throw new SettingsValidationError(`digestDelivery.emailRecipients contains an invalid email address: ${r}`);
     }
   }
@@ -1347,6 +1347,17 @@ type CapabilityStatesSanitizer = (states: Record<string, unknown>) => Record<str
 let capabilityStatesSanitizer: CapabilityStatesSanitizer | null = null;
 export function registerCapabilityStatesSanitizer(fn: CapabilityStatesSanitizer): void {
   capabilityStatesSanitizer = fn;
+}
+
+/** `local@domain.tld` shape, checked WITHOUT a backtracking regex: the previous pattern was quadratic on a
+ *  crafted recipient (`a@` + many dots + `@`), and this runs on a settings PATCH body. */
+function isPlausibleEmail(s: string): boolean {
+  if (!s || s.length > 254 || /\s/.test(s)) return false;
+  const at = s.indexOf("@");
+  if (at <= 0 || at !== s.lastIndexOf("@")) return false;
+  const domain = s.slice(at + 1);
+  const dot = domain.lastIndexOf(".");
+  return dot > 0 && dot < domain.length - 1;
 }
 
 /** Validate a settings patch and return a NORMALIZED copy (reportingCurrency upper-cased,

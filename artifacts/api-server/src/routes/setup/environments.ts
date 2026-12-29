@@ -6,19 +6,37 @@
  *
  * Mounted by ./setup.ts under the same base, so every path stays `/setup/...` exactly as before.
  */
-import { Router, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { requireRole } from "../../lib/rbac";
 import { mountCommand, type CommandDescriptor } from "../../lib/action-base";
 import {
   storeView,
   storeViewShared,
   createEnvironment,
-  activateEnvironment,
   markKnownGood,
-  rollbackTo,
-  rollbackToLastKnownGood,
-  promote,
 } from "../../lib/config-store";
+import { guardedActivate, guardedPromote, guardedRollback, type GuardedConfigResult } from "../../lib/config-store-guard";
+import { getSession } from "../auth";
+
+/**
+ * Activate, promote and rollback apply a STORED snapshot to the live settings. When that snapshot would
+ * reduce the security posture they are held for the same signed sign-off as a relaxing PATCH /settings
+ * (lib/config-store-guard): the route answers 202 with the pending proposal, and the operation runs when the
+ * chain approves. Otherwise they apply at once, as before.
+ */
+const HELD_MESSAGE = "This would reduce the security posture and needs a signed sign-off before it applies. See /api/approvals/inbox.";
+const actor = (req: Request): string => getSession(req)?.sub ?? "admin";
+/** Send the 202 for a held operation and note it for the audit entry; returns the result when it applied. */
+function settle<T>(res: Response, guarded: GuardedConfigResult<T>): T | undefined {
+  if (guarded.applied) return guarded.result;
+  res.locals["heldProposal"] = guarded.pending;
+  res.status(202).json({ pending: guarded.pending, message: HELD_MESSAGE });
+  return undefined;
+}
+const heldMeta = (res: Response): Record<string, unknown> => {
+  const held = res.locals["heldProposal"] as { proposalId: string; relaxes: string[] } | undefined;
+  return held ? { held: true, proposalId: held.proposalId, relaxes: held.relaxes } : {};
+};
 
 const router = Router();
 
@@ -60,9 +78,10 @@ export const setupEnvironmentActivateCommand: CommandDescriptor<{ name: string }
   path: "/setup/environments/activate",
   role: "admin",
   parse: (req) => ({ name: String(req.body?.name ?? "") }),
-  run: async (_req, _res, { name }) => activateEnvironment(name),
+  run: async (req, res, { name }) => settle(res, await guardedActivate(name, actor(req))),
   audit: "setup.environments.activate",
   auditCategory: "admin",
+  auditMeta: (req) => ({ name: String(req.body?.name ?? ""), ...heldMeta(req.res!) }),
   onError: store400,
 };
 mountCommand(router, setupEnvironmentActivateCommand);
@@ -74,9 +93,10 @@ export const setupPromoteCommand: CommandDescriptor<{ from: string; to: string }
   path: "/setup/promote",
   role: "admin",
   parse: (req) => ({ from: String(req.body?.from ?? ""), to: String(req.body?.to ?? "") }),
-  run: async (_req, _res, { from, to }) => promote(from, to),
+  run: async (req, res, { from, to }) => settle(res, await guardedPromote(from, to, actor(req))),
   audit: "setup.promote",
   auditCategory: "admin",
+  auditMeta: (req) => ({ from: String(req.body?.from ?? ""), to: String(req.body?.to ?? ""), ...heldMeta(req.res!) }),
   onError: store400,
 };
 mountCommand(router, setupPromoteCommand);
@@ -102,12 +122,14 @@ export const setupRollbackCommand: CommandDescriptor<{ toKnownGood: boolean; ver
   path: "/setup/rollback",
   role: "admin",
   parse: (req) => ({ toKnownGood: Boolean((req.body as { toKnownGood?: unknown } | undefined)?.toKnownGood), versionId: String(req.body?.versionId ?? "") }),
-  run: async (_req, _res, { toKnownGood, versionId }) => {
-    const result = toKnownGood ? rollbackToLastKnownGood() : rollbackTo(versionId);
+  run: async (req, res, { toKnownGood, versionId }) => {
+    const result = settle(res, await guardedRollback(toKnownGood ? { toKnownGood: true } : { versionId }, actor(req)));
+    if (!result) return undefined; // held for sign-off — 202 already sent
     return { rolledBack: true, appliedVersion: result.applied.id, warnings: result.warnings, store: storeView() };
   },
   audit: "setup.rollback",
   auditCategory: "admin",
+  auditMeta: (req) => heldMeta(req.res!),
   onError: (res, err) => { res.status(400).json({ rolledBack: false, error: err instanceof Error ? err.message : "error" }); },
 };
 mountCommand(router, setupRollbackCommand);

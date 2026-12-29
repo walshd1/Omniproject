@@ -131,3 +131,17 @@ test("shared verify: shares the replay cache with the sync verifier (a nonce use
   assert.equal(verifyBrokerRequest({ ...sig, req: r }), "ok");
   assert.equal(await verifyBrokerRequestShared({ ...sig, req: r }), "replay");
 });
+
+test("BRK-6: a nonce signed by a clock running ahead is remembered until the request can no longer be fresh", () => {
+  __resetBrokerHmac();
+  const req = { action: "list_projects", source: "pm", idempotencyKey: "k", origin: "omniproject", body: "{}" };
+  const now = 1_800_000_000_000;
+  const realNow = Date.now;
+  let signed: ReturnType<typeof signBrokerRequest>;
+  try { Date.now = () => now + 4 * 60_000; signed = signBrokerRequest(req); } finally { Date.now = realNow; } // signer 4 min ahead
+  const input = { ts: signed.ts, nonce: signed.nonce, sig: signed.sig, req };
+  assert.equal(verifyBrokerRequest(input, { now }), "ok");
+  // 6 minutes later on the verifier's clock the request is still inside its window (2 min past signing)…
+  assert.equal(verifyBrokerRequest(input, { now: now + 6 * 60_000 }), "replay", "…so its nonce must still be remembered");
+  assert.equal(verifyBrokerRequest(input, { now: now + 10 * 60_000 }), "expired");
+});

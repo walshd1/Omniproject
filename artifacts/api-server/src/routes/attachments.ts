@@ -5,6 +5,7 @@ import { guardRoomScope } from "../lib/room-scope";
 import { recordAudit, actorForAudit } from "../lib/audit";
 import { envInt } from "../lib/env-config";
 import { logger } from "../lib/logger";
+import { sharedKv } from "../lib/shared-state";
 import { attachmentsSidecar } from "../attachments/sidecar-client";
 import {
   addAttachment,
@@ -94,8 +95,26 @@ router.post("/attachments/:roomId/upload-ticket", requireRole("contributor"), as
 
   const storageKey = newStorageKey();
   const { url, expiresAt } = sidecar.mintPortalUrl("put", storageKey, { room: roomId });
+  await reserveUpload(storageKey, roomId, getSession(req)?.sub ?? "");
   res.status(201).json({ storageKey, uploadUrl: url, expiresAt, maxBytes: MAX_BYTES });
 });
+
+// ── Upload reservations ─────────────────────────────────────────────────────────────────────────────
+// A minted storage key is reserved for (room, caller) until it is recorded or the reservation lapses.
+const UPLOAD_PREFIX = "attachments:upload:";
+const UPLOAD_RESERVATION_MS = 60 * 60 * 1000;
+
+async function reserveUpload(storageKey: string, roomId: string, sub: string): Promise<void> {
+  await sharedKv.set(UPLOAD_PREFIX + storageKey, JSON.stringify({ roomId, sub }), { ttlMs: UPLOAD_RESERVATION_MS });
+}
+
+/** Consume the reservation for `storageKey` if it belongs to this room and caller. Atomic (compare-and-set
+ *  to a tombstone), so two concurrent record calls cannot both claim one upload. */
+async function claimUpload(storageKey: string, roomId: string, sub: string): Promise<boolean> {
+  const expected = JSON.stringify({ roomId, sub });
+  if (!sub) return false;
+  return sharedKv.cas(UPLOAD_PREFIX + storageKey, expected, "claimed", { ttlMs: UPLOAD_RESERVATION_MS });
+}
 
 // POST /api/attachments/:roomId — record a pointer AFTER the browser uploaded bytes to the ticketed portal.
 // The gateway never saw the bytes; it verifies the blob actually landed (server-plane HEAD) and trusts the
@@ -115,6 +134,15 @@ router.post("/attachments/:roomId", requireRole("contributor"), async (req: Requ
   const sidecar = attachmentsSidecar();
   if (!sidecar) { res.status(503).json({ error: "Attachments are not configured" }); return; }
 
+  // The key must be one THIS caller was issued for THIS room, and not yet recorded. Being well-formed is not
+  // enough: any contributor who learned another file's key (it is returned in the room's listing) could
+  // otherwise record it again elsewhere — aliasing someone's bytes into their own room, where deleting the
+  // alias deletes the original — or have the over-limit branch below delete it outright (security audit BRK-4).
+  if (!(await claimUpload(storageKey, roomId, getSession(req)?.sub ?? ""))) {
+    res.status(409).json({ error: "That storageKey was not issued to you for this room, or has already been recorded" });
+    return;
+  }
+
   // Verify the upload actually landed in the sidecar and take its size as authoritative (the client's
   // claimed size is never trusted — only what the hardened store reports).
   let head: { size: number } | null;
@@ -122,10 +150,15 @@ router.post("/attachments/:roomId", requireRole("contributor"), async (req: Requ
     head = await sidecar.headBlob(storageKey);
   } catch (err) {
     logger.warn({ err }, "attachments: sidecar head failed");
+    await reserveUpload(storageKey, roomId, getSession(req)?.sub ?? ""); // not recorded — the caller may retry
     res.status(502).json({ error: "Could not confirm the upload" });
     return;
   }
-  if (!head) { res.status(409).json({ error: "No uploaded bytes found for that storageKey" }); return; }
+  if (!head) {
+    await reserveUpload(storageKey, roomId, getSession(req)?.sub ?? ""); // bytes not there yet — may retry
+    res.status(409).json({ error: "No uploaded bytes found for that storageKey" });
+    return;
+  }
   if (head.size <= 0 || head.size > MAX_BYTES) {
     // Reject and drop the offending blob so nothing over-limit lingers in the sidecar.
     await sidecar.delBlob(storageKey).catch(() => {});

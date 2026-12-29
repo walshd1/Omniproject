@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth, roleAtLeast } from "../../lib/auth";
 import { useUsers, createUser, updateUser, setUserPassword, deleteUser, usersKey } from "../../lib/users";
+import { ReauthRequiredError, type ReauthMethod } from "../../lib/reauth";
+import { ReauthPrompt } from "./ReauthPrompt";
 
 /**
  * NATIVE USER MANAGEMENT (admin). Create/manage in-app users so a deployment can run without an external IdP.
@@ -12,6 +14,10 @@ import { useUsers, createUser, updateUser, setUserPassword, deleteUser, usersKey
  * assigning "omni-admins" here confers admin exactly as an IdP claim would. Passwords are set here but stored in
  * a separately-keyed encrypted store; only presence (Has password) is ever shown. Hidden when the deployment
  * has no encrypted store (nowhere to keep the roster/credentials).
+ *
+ * Every change here needs a RECENT proof of identity (the gateway refuses a stale session with
+ * `reauth_required`): these accounts are sign-in credentials, so an open tab alone must not be able to mint
+ * one. On that refusal the panel shows the shared "confirm it's you" prompt and then repeats the action.
  */
 export function UsersAdmin() {
   const { data: auth } = useAuth();
@@ -24,6 +30,8 @@ export function UsersAdmin() {
   const [groups, setGroups] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  // Set when the gateway wants a fresh proof of identity first; `retry` repeats the refused action.
+  const [reauth, setReauth] = useState<{ method: ReauthMethod; retry: () => Promise<void> } | null>(null);
 
   if (!roleAtLeast(auth?.role, "admin")) return null;
   if (!data?.available) return null; // no encrypted store → feature unavailable
@@ -31,35 +39,45 @@ export function UsersAdmin() {
   const refresh = () => qc.invalidateQueries({ queryKey: usersKey });
   const parseGroups = (s: string): string[] => s.split(",").map((g) => g.trim()).filter(Boolean);
 
+  /** Run a change; if the gateway asks for a fresh proof of identity, prompt for it and run it again. */
+  const guarded = async (action: () => Promise<void>, failed: string): Promise<void> => {
+    try { await action(); }
+    catch (e) {
+      if (e instanceof ReauthRequiredError) { setReauth({ method: e.method, retry: () => guarded(action, failed) }); return; }
+      toast({ title: failed, description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+    }
+  };
+
   const add = async (): Promise<void> => {
     if (!userName.trim()) return;
+    const input = { userName: userName.trim(), displayName: displayName.trim() || undefined, email: email.trim() || undefined, groups: parseGroups(groups), password: password || undefined };
     setBusy(true);
     try {
-      await createUser({ userName: userName.trim(), displayName: displayName.trim() || undefined, email: email.trim() || undefined, groups: parseGroups(groups), password: password || undefined });
-      setUserName(""); setDisplayName(""); setEmail(""); setGroups(""); setPassword("");
-      await refresh();
-      toast({ title: "USER ADDED", description: "The in-app user was created." });
-    } catch (e) {
-      toast({ title: "COULD NOT ADD USER", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+      await guarded(async () => {
+        await createUser(input);
+        setUserName(""); setDisplayName(""); setEmail(""); setGroups(""); setPassword("");
+        await refresh();
+        toast({ title: "USER ADDED", description: "The in-app user was created." });
+      }, "COULD NOT ADD USER");
     } finally { setBusy(false); }
   };
 
-  const toggleActive = async (id: string, active: boolean): Promise<void> => {
-    try { await updateUser(id, { active }); await refresh(); }
-    catch (e) { toast({ title: "UPDATE FAILED", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" }); }
-  };
+  const toggleActive = (id: string, active: boolean): Promise<void> =>
+    guarded(async () => { await updateUser(id, { active }); await refresh(); }, "UPDATE FAILED");
 
   const resetPassword = async (id: string): Promise<void> => {
     const pw = window.prompt("New password (min 8 characters):");
     if (!pw) return;
-    try { await setUserPassword(id, pw); toast({ title: "PASSWORD SET", description: "The user can sign in with the new password." }); await refresh(); }
-    catch (e) { toast({ title: "COULD NOT SET PASSWORD", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" }); }
+    await guarded(async () => {
+      await setUserPassword(id, pw);
+      toast({ title: "PASSWORD SET", description: "The user can sign in with the new password. Their other sessions were signed out." });
+      await refresh();
+    }, "COULD NOT SET PASSWORD");
   };
 
   const remove = async (id: string, name: string): Promise<void> => {
     if (!window.confirm(`Delete user "${name}"? This also removes their password.`)) return;
-    try { await deleteUser(id); await refresh(); toast({ title: "USER DELETED", description: `${name} was removed.` }); }
-    catch (e) { toast({ title: "DELETE FAILED", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" }); }
+    await guarded(async () => { await deleteUser(id); await refresh(); toast({ title: "USER DELETED", description: `${name} was removed.` }); }, "DELETE FAILED");
   };
 
   const input = "border border-border bg-background px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring";
@@ -76,6 +94,15 @@ export function UsersAdmin() {
           <code> omni-admins</code> to make an admin. Passwords are stored in a separately-keyed encrypted store
           and never shown.
         </p>
+
+        {reauth && (
+          <ReauthPrompt
+            method={reauth.method}
+            reason="Changing sign-in accounts needs a recent sign-in, so that someone who only has this open tab can't create or take over an account."
+            onDone={() => { const { retry } = reauth; setReauth(null); void retry(); }}
+            onCancel={() => setReauth(null)}
+          />
+        )}
 
         {/* Roster */}
         <div className="space-y-1">

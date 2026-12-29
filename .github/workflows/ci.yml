@@ -157,7 +157,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
 
       - name: Upload gateway raw V8 coverage (shard ${{ matrix.shard }})
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gateway-coverage-v8-${{ matrix.shard }}
           path: artifacts/api-server/coverage/shard-tmp
@@ -689,9 +689,9 @@ jobs:
       - name: Install browser tooling (throwaway, off-lockfile)
         run: |
           mkdir -p /tmp/a11y
-          # Pin playwright to the repo's @playwright/test version (1.61.1) instead of floating to
-          # latest; axe-core bounded to its stable 4.x line. Reduces the off-lockfile drift surface.
-          cd /tmp/a11y && npm init -y >/dev/null && npm i playwright@1.61.1 axe-core@^4.10
+          # Exact versions, matching the lockfile's (@playwright/test 1.61.1, axe-core 4.14.1): an
+          # off-lockfile install with a range would run whatever was published last.
+          cd /tmp/a11y && npm init -y >/dev/null && npm i --ignore-scripts playwright@1.61.1 axe-core@4.14.1
           ./node_modules/.bin/playwright install --with-deps chromium
 
       - name: Scan
@@ -808,7 +808,7 @@ jobs:
         # throwaway NODE_PATH so the workspace tree + lockfile are untouched.
         run: |
           tmp="$(mktemp -d)"
-          ( cd "$tmp" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund --no-package-lock semver@7 >/dev/null 2>&1 )
+          ( cd "$tmp" && npm init -y >/dev/null 2>&1 && npm install --ignore-scripts --no-audit --no-fund --no-package-lock semver@7.8.6 >/dev/null 2>&1 )
           NODE_PATH="$tmp/node_modules" node scripts/ci/audit-advisories.mjs
 
       - name: Generate dependency + licence SBOM inventory
@@ -828,7 +828,7 @@ jobs:
 
       - name: Upload licence SBOM
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-licences
           path: sbom-licences.json
@@ -868,7 +868,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     container:
-      image: semgrep/semgrep:1.90.0
+      # Tag AND digest: the job's whole filesystem is this image, and a tag can be re-pointed.
+      image: semgrep/semgrep:1.90.0@sha256:7b625711ba9b6d1a543e308967b18c01b59932490a5536a06422666474bf6ee4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Semgrep (repo-local rules)
@@ -918,7 +919,7 @@ jobs:
         run: pnpm exec playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           # Per-shard artifact name — a matrix can't upload three artifacts under one name.
           name: playwright-report-shard-${{ matrix.shard }}

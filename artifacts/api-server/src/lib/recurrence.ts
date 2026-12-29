@@ -59,11 +59,16 @@ function nextWeekdayBusiness(d: Date): Date {
  * rule is empty / one-off / unparseable. Recognises: daily/weekly/monthly/yearly, "every N <unit>",
  * "every weekday", "every <weekday-name>", and RRULE-lite (`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY[;INTERVAL=n]`).
  */
+/** Longest recurrence rule the parser will look at (a real one is a handful of words). */
+const MAX_RULE_LENGTH = 200;
+
 export function nextOccurrence(rule: string | null | undefined, afterISO: string): string | null {
   const base = afterISO ? parseDay(afterISO) : null;
   if (!rule || !base) return null;
   const r = rule.trim().toLowerCase();
-  if (!r) return null;
+  // A recurrence rule is a few words. The patterns below are not all linear on adversarial input
+  // (`every` + thousands of spaces), so anything longer than a real rule is simply not a rule.
+  if (!r || r.length > MAX_RULE_LENGTH) return null;
 
   // RRULE-lite: FREQ=WEEKLY;INTERVAL=2
   const freqM = /freq=(daily|weekly|monthly|yearly)/.exec(r);

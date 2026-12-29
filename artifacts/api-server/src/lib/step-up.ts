@@ -36,6 +36,7 @@ export function stepUpFresh(session: { stepUpAt?: number; impossibleTravelAt?: n
 
 /** The session fields the enrolment re-auth gate reads. */
 export interface ReauthSession {
+  factorAt?: number | undefined;
   stepUpAt?: number | undefined;
   reauthAt?: number | undefined;
   authAt?: number | undefined;
@@ -77,12 +78,50 @@ export function reauthMethodFor(session: ReauthSession): "password" | "step_up" 
  * identity to protect (and confirms step-up in place), so it is exempt. Shared by the passkey routes
  * (approvals.ts) and the TOTP routes (auth.ts) so both factors enforce the identical rule.
  */
-export function enrolmentReauthDenial(session: ReauthSession, now: number): { error: string; code: "reauth_required"; method: "password" | "step_up"; windowMs: number } | null {
+export function enrolmentReauthDenial(
+  session: ReauthSession,
+  now: number,
+  what = "adding a sign-in factor",
+): { error: string; code: "reauth_required"; method: "password" | "step_up"; windowMs: number } | null {
   if (isDemoAuth() || reauthFresh(session, now)) return null;
   return {
-    error: "Confirm it's you before adding a sign-in factor: re-authenticate, then try again.",
+    error: `Confirm it's you before ${what}: re-authenticate, then try again.`,
     code: "reauth_required",
     method: reauthMethodFor(session),
+    windowMs: stepUpWindowMs(),
+  };
+}
+
+/**
+ * Has this session recently proved possession of a factor the account ALREADY holds (an enrolled passkey, an
+ * authenticator code, or a recovery code)? Same window and impossible-travel rule as a step-up.
+ */
+export function factorFresh(session: ReauthSession | null | undefined, now: number): boolean {
+  const at = session?.factorAt;
+  if (!at || now < at || now - at >= stepUpWindowMs()) return false;
+  return !(session.impossibleTravelAt && session.impossibleTravelAt > at);
+}
+
+/**
+ * The denial body for adding a factor to an account that ALREADY HAS one without proving an existing factor,
+ * or null when the caller may proceed.
+ *
+ * `enrolmentReauthDenial` stops a stolen COOKIE from enrolling a factor. It does not stop someone who knows
+ * the PASSWORD: signing in counts as the fresh proof, so they enrolled their own passkey and stepped up with
+ * it — the second factor protected nothing (security audit AUTHN-2). Once an account has a factor, adding
+ * another therefore needs an existing one: a passkey or authenticator step-up, or a single-use recovery code
+ * (the path for someone whose only factor is lost). An account with no factor yet is unaffected — its first
+ * enrolment is, unavoidably, guarded by the primary credential alone.
+ */
+export function factorAdditionDenial(
+  session: ReauthSession,
+  accountHasFactor: boolean,
+  now: number,
+): { error: string; code: "factor_required"; windowMs: number } | null {
+  if (isDemoAuth() || !accountHasFactor || factorFresh(session, now)) return null;
+  return {
+    error: "This account already has a sign-in factor. Confirm with your passkey, an authenticator code, or a recovery code before adding another.",
+    code: "factor_required",
     windowMs: stepUpWindowMs(),
   };
 }

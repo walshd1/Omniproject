@@ -18,6 +18,8 @@ import { checkRequiredEnv, detectEnvVarTypos, isTruthy } from "./env-config";
 import { isProductionLike } from "./dev-mode-guard";
 import { isDemoAuthFrom } from "./auth-config";
 import { isBlockedHostLiteral } from "./ip-ranges";
+import { SESSION_SECRET_MIN_LENGTH } from "./session-secret-guard";
+import { magicLinkRestricted } from "./magic-link-allowlist";
 
 export type Severity = "critical" | "warn" | "info";
 
@@ -139,6 +141,31 @@ export function securityFindings(env: Env): SecurityFinding[] {
       severity: "warn",
       message: "RATE_LIMIT_DISABLED is on in production — abuse/DoS protection is removed.",
     });
+  }
+  // Magic-link sign-in with no allow-list admits anyone who can receive mail anywhere, at the default
+  // role. That can be intended (an open community instance), so it is reported rather than refused.
+  if (isTruthy(env["MAGIC_LINK_ENABLED"]) && !magicLinkRestricted(env)) {
+    out.push({
+      id: "magic-link-open",
+      severity: "warn",
+      message: "MAGIC_LINK_ENABLED is on with no MAGIC_LINK_ALLOWED list — any email address can sign in at the default role. " +
+        "Set MAGIC_LINK_ALLOWED to your addresses or domains (e.g. `example.org,ada@partner.org`) unless open sign-up is intended.",
+    });
+  }
+  // SESSION_SECRET signs and seals every session cookie, and the at-rest key ladder falls back to it. A
+  // short one can be guessed offline by anyone holding a single cookie. Reported, not refused: refusing
+  // would stop a running deployment from booting on upgrade, which is the operator's call to make.
+  {
+    const secret = env["SESSION_SECRET"]?.trim();
+    if (secret && secret.length < SESSION_SECRET_MIN_LENGTH) {
+      out.push({
+        id: "session-secret-short",
+        severity: "warn",
+        message: `SESSION_SECRET is ${secret.length} characters; use at least ${SESSION_SECRET_MIN_LENGTH}. It signs and seals every session, ` +
+          "and anyone holding one session cookie can try to guess a short secret offline. Generate one with `openssl rand -hex 32` " +
+          "(changing it signs everyone out and, unless VAULT_KEY is set, re-keys stored secrets — see the upgrade notes).",
+      });
+    }
   }
   // SCIM token present but too weak to be trusted. SCIM drives deprovisioning + group→role membership,
   // so a short/brute-forceable token is a privilege-escalation vector — the gate DISABLES SCIM when the

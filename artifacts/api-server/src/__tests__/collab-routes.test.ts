@@ -141,3 +141,35 @@ test("a relay can't claim a cid a DIFFERENT live participant owns (anti-spoof); 
   ac.abort();
   try { await reader.cancel(); } catch { /* aborted */ }
 });
+
+test("F7: a stream can't JOIN under a cid a DIFFERENT live participant owns (it would cut them off); the owner may rejoin", async () => {
+  const OTHER = signedSessionCookie({ sub: "u-other", name: "Otto", email: "o@x.io", roles: ["omni-admins"] });
+  const room = "doc:takeover-1";
+  const ac = new AbortController();
+  const stream = await fetch(`${base}/api/collab/rooms/${room}/stream?cid=ed`, { headers: { cookie: EDITOR }, signal: ac.signal });
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  const until = async (needle: string): Promise<boolean> => {
+    const deadline = Date.now() + 4000;
+    while (!buf.includes(needle) && Date.now() < deadline) {
+      const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true });
+    }
+    return buf.includes(needle);
+  };
+  assert.ok(await until("event: ready"), "stream opened");
+  // OTHER tries to open a stream with EDITOR's cid: refused, and EDITOR's stream still receives.
+  const hijack = await fetch(`${base}/api/collab/rooms/${room}/stream?cid=ed`, { headers: { cookie: OTHER } });
+  assert.equal(hijack.status, 409);
+  await hijack.text();
+  assert.equal((await post(room, { cid: "otto", msg: { t: "u", u: "STILL-HERE" } }, OTHER)).status, 200);
+  assert.ok(await until("STILL-HERE"), "the original participant was not cut off");
+  // The owner reconnecting under their own cid is still allowed.
+  const ac2 = new AbortController();
+  const again = await fetch(`${base}/api/collab/rooms/${room}/stream?cid=ed`, { headers: { cookie: EDITOR }, signal: ac2.signal });
+  assert.equal(again.status, 200);
+  ac.abort(); ac2.abort();
+  try { await reader.cancel(); } catch { /* aborted */ }
+  try { await again.body?.cancel(); } catch { /* aborted */ }
+});

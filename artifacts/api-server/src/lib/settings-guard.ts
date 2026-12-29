@@ -6,7 +6,7 @@ import { sealConfig, openConfig } from "./config-crypto";
 import { canonicalJson } from "./canonical-json";
 import { safeParseJson } from "./safe-json";
 import { productionSignals } from "./dev-mode-guard";
-import { localUsersActive } from "./user-directory";
+import { localAuthEstablished } from "./user-directory";
 import type { ChainDef } from "./approval-chain";
 
 /**
@@ -25,7 +25,7 @@ function approvalsAutoApply(): boolean {
   return (
     process.env["OMNI_APPROVALS_AUTO_APPLY"] === "1" &&
     productionSignals(process.env).length === 0 &&
-    !localUsersActive()
+    !localAuthEstablished()
   );
 }
 
@@ -70,6 +70,23 @@ registerApprovalExecutor(SETTINGS_RELAX_ACTION, (params) => {
   updateSettings(safeParseJson<Partial<SettingsState>>(plaintext));
 });
 
+/** Whether the CI/contract-test escape hatch applies (never in a production-like or local-user deployment). */
+export function relaxAutoApplies(): boolean {
+  return approvalsAutoApply();
+}
+
+/**
+ * Hold ANY operation that would reduce the security posture behind the same sign-off a relaxing settings
+ * change needs: the chain bound to `settings.relax`, or the solo confirm+sign when none is bound. `action`
+ * must have a registered approval executor, which performs the operation once the chain approves. Used by
+ * the paths that change security settings without going through PATCH /settings — config rollback,
+ * environment activation and promotion (security audit AUTHZ-2).
+ */
+export async function holdForRelaxSignOff(action: string, params: unknown, proposedBy: string): Promise<string> {
+  const def = chainForAction(SETTINGS_RELAX_ACTION) ?? SOLO_RELAX_CHAIN;
+  return createProposal({ def, action, params, proposedBy });
+}
+
 export interface GuardedSettingsResult {
   /** True when the patch applied immediately (no security reduction). */
   applied: boolean;
@@ -100,7 +117,34 @@ export async function applySettingsGuarded(patch: Record<string, unknown>, propo
   // Seal the patch BEFORE it enters the queue — a relaxation may carry a secret, and the queue is shared
   // (fleet-wide under Redis). The `relaxes` summary (key names only, no values) is safe to return in the
   // clear so an approver knows WHAT is being weakened; the values stay sealed until the executor applies.
-  const params = { [SEALED_PATCH]: sealConfig(canonicalJson(normalized)) };
+  // `relaxes` rides in the params so the approver's inbox can show it AND the signed content hash covers it.
+  const params = { [SEALED_PATCH]: sealConfig(canonicalJson(normalized)), relaxes };
   const proposalId = await createProposal({ def, action: SETTINGS_RELAX_ACTION, params, proposedBy });
   return { applied: false, pending: { proposalId, relaxes } };
+}
+
+/**
+ * Apply a RESTORED settings patch (from a backup or snapshot) under the invariant, key by key: everything
+ * that does not reduce the security posture applies now; the keys that do are held together behind one
+ * signed sign-off, exactly as if an admin had submitted them to PATCH /settings.
+ *
+ * A restore is a bulk settings write, so it gets the same gate. Before this, a plaintext or caller-keyed
+ * backup could set `brokerUrl`, drop the approval chains and their bindings, or add a webhook, with one
+ * admin's step-up and no second sign-off (security audit AUTHZ-2 / RESTORE-2).
+ */
+export async function applyRestoredSettings(patch: Record<string, unknown>, proposedBy: string): Promise<GuardedSettingsResult> {
+  const normalized = validatePatch(patch);
+  const relaxes = relaxingKeys(getSettings() as unknown as Record<string, unknown>, normalized);
+  if (relaxes.length === 0 || approvalsAutoApply()) {
+    updateSettings(normalized);
+    return { applied: true };
+  }
+  const held: Record<string, unknown> = {};
+  const immediate: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(normalized)) (relaxes.includes(k) ? held : immediate)[k] = v;
+  updateSettings(immediate);
+  const guarded = await applySettingsGuarded(held, proposedBy);
+  // `held` was computed against the settings BEFORE the immediate part applied; if applying that part made
+  // it a no-op, the guarded call simply applied it.
+  return guarded.applied ? { applied: true } : { applied: false, pending: guarded.pending! };
 }

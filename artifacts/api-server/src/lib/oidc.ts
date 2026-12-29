@@ -114,6 +114,10 @@ export interface Session extends SessionUser {
    *  their password). Deliberately separate from `stepUpAt`: it gates second-factor ENROLMENT only and
    *  never satisfies requireStepUp, so a password alone cannot unlock a step-up-gated action. */
   reauthAt?: number;
+  /** Epoch ms this session last proved possession of a factor the ACCOUNT already holds — an enrolled
+   *  passkey, an authenticator code, or a single-use recovery code. Required (fresh) to add a further
+   *  factor once the account has one, so a password alone cannot (lib/step-up factorFresh). */
+  factorAt?: number;
   /** Epoch ms this login was flagged as an implausible jump from the same principal's
    *  previous login location (lib/impossible-travel.ts). Invalidates any step-up minted
    *  before it — see lib/step-up.ts's stepUpFresh. */

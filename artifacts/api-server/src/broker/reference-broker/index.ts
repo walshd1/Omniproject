@@ -37,10 +37,10 @@ import {
 import { GATEWAY_ORIGIN, REQUEST_HEADERS, type BrokerEnvelope } from "../contract";
 import { addUpstreamMs } from "../../lib/request-timing";
 import { assertEgressAllowed } from "../../lib/egress";
-import { pskEnabled, sealPayload, openPayload, PSK_HEADER, PSK_PREFIX } from "../../lib/broker-psk";
+import { pskEnabled, sealPayload, openPayload, openReply, isRequestDirectionToken, PSK_HEADER, PSK_PREFIX } from "../../lib/broker-psk";
 import { signBrokerRequest, verifyBrokerResponse, type CanonicalRequest } from "../../lib/broker-hmac";
 import { currentVersion } from "../../lib/key-registry";
-import { isTruthy } from "../../lib/env-config";
+import { envInt, isTruthy } from "../../lib/env-config";
 import { logger } from "../../lib/logger";
 import type { SessionBind } from "../../lib/session-key";
 import { assertSafeBrokerPayload, assertSafeAuthHeader } from "../../lib/payload-guard";
@@ -301,6 +301,71 @@ async function sendWithFailover(init: BrokerRequestInit): Promise<{ res: BrokerR
   return { res, targets, lastErr };
 }
 
+/** Remove the `userContext` / `__bind` transport keys from a reply, at any depth (bounded; mutates in place —
+ *  the value was just parsed from the wire and is owned by this call). */
+function stripTransportContext(v: unknown, depth: number): void {
+  if (!v || typeof v !== "object" || depth > 8) return;
+  if (Array.isArray(v)) { for (const item of v) stripTransportContext(item, depth + 1); return; }
+  const o = v as Record<string, unknown>;
+  delete o["userContext"];
+  delete o["__bind"];
+  for (const child of Object.values(o)) stripTransportContext(child, depth + 1);
+}
+
+/**
+ * Open a sealed broker reply. A reply is sealed under the REPLY-direction key (`r2.`), which nothing the
+ * gateway sends is ever sealed under — so a sealed request played back as the reply cannot open.
+ * Returns the plaintext, null when it does not open, or `"request-key"` for a token sealed in the request
+ * direction: a broker (or imported workflow) from before the reply key. `BROKER_ALLOW_LEGACY_REPLY_KEY=true`
+ * accepts those during a rolling upgrade; the caller then falls back to refusing request-shaped bodies.
+ */
+function openSealedReply(enc: string): string | null | "request-key" {
+  if (!isRequestDirectionToken(enc)) return openReply(enc);
+  if (!isTruthy(process.env["BROKER_ALLOW_LEGACY_REPLY_KEY"])) return "request-key";
+  return openPayload(enc);
+}
+
+/** True for a value shaped like a gateway REQUEST envelope (never a legitimate reply): it carries the
+ *  forwarded credential or session binding, or an action + payload with no `success` verdict. */
+function looksLikeRequestEnvelope(v: unknown): boolean {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  if ("auth" in o || "__bind" in o) return true;
+  return !("success" in o) && typeof o["action"] === "string" && "payload" in o;
+}
+
+/** The largest broker reply the gateway will read (`BROKER_MAX_REPLY_BYTES`, default 64 MiB). */
+const maxReplyBytes = (): number => envInt("BROKER_MAX_REPLY_BYTES", 64 * 1024 * 1024, { min: 1024 });
+
+/**
+ * Read a broker response body as text, up to `limit` bytes. `res.text()` buffers whatever arrives, so
+ * a broker (or anything answering in its place) could make one ordinary read hold hundreds of megabytes
+ * in the gateway (security audit BRK-9). Past the limit the stream is cancelled and the call fails as
+ * "unavailable"; any other read failure yields "" as before, which the caller treats as an unusable reply.
+ */
+async function readReplyText(res: BrokerResponse, limit: number = maxReplyBytes()): Promise<string> {
+  const tooLarge = (): BrokerError => new BrokerError("unavailable", `broker reply is larger than the ${limit}-byte limit (BROKER_MAX_REPLY_BYTES)`);
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await res.body?.cancel().catch(() => { /* already closed */ });
+    throw tooLarge();
+  }
+  if (!res.body) return res.text().catch(() => "");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+      total += chunk.byteLength;
+      if (total > limit) throw tooLarge(); // leaving the loop cancels the stream
+      chunks.push(chunk);
+    }
+  } catch (err) {
+    if (err instanceof BrokerError) throw err;
+    return "";
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /**
  * Step 4: unwrap the upstream response into the normalized `AdapterResult`,
  * mapping non-2xx / network-level failures onto `BrokerError`, and auditing
@@ -318,14 +383,14 @@ async function unwrapResponse<T>(
       // conflict) and 404; 5xx collapses to "unavailable". The upstream body is
       // kept for server-side diagnostics (audit meta) only — it is never surfaced
       // to the client, which receives a generic, code-derived message.
-      const detail = await res.text().catch(() => "");
+      const detail = await readReplyText(res, 64 * 1024).catch(() => "");
       audit("error", res.status, detail ? { upstreamBody: detail.slice(0, 500) } : undefined);
       throw BrokerError.fromStatus(res.status);
     }
 
     // Read the raw wire bytes (so a response signature can be checked over the exact body the
     // broker signed) before parsing / decrypting.
-    const text = await res.text().catch(() => "");
+    const text = await readReplyText(res);
     // Response-signature verification (broker→gateway): when the broker signed its reply, prove it
     // came from a master-holder and wasn't tampered on the hop. Verify-when-present; a missing
     // signature is allowed unless BROKER_REQUIRE_RESP_SIG is set (the strict opt-in).
@@ -347,15 +412,42 @@ async function unwrapResponse<T>(
     // reply can never pollute an object a caller later merges this data into.
     let json: unknown = {};
     try { json = text ? safeParseJson(text) : {}; } catch { json = {}; }
-    // When PSK is on, a conformant broker encrypts its reply the same way; unwrap
-    // the `{ v, enc }` envelope back to the plaintext result. A non-encrypted body
-    // is left as-is (a broker that doesn't speak PSK simply won't decrypt anyway).
-    if (psk && json && typeof json === "object" && typeof (json as { enc?: unknown }).enc === "string") {
-      const opened = openPayload((json as { enc: string }).enc);
-      json = opened ? safeParseJson(opened) : {};
+    // When PSK is on, the reply must be sealed the same way and must OPEN: the seal is the only thing that
+    // says the reply came from a key-holder. Before this, a plaintext reply was accepted as backend data
+    // and a sealed reply that failed to open was reported as a successful empty result, so anyone able to
+    // answer on the hop could feed the gateway fabricated data, or have a failed write shown as saved
+    // (security audit BRK-3). `BROKER_ALLOW_PLAINTEXT_REPLY=true` restores the old leniency for a broker
+    // that accepts sealed requests but cannot seal replies.
+    if (psk) {
+      const enc = json && typeof json === "object" ? (json as { enc?: unknown }).enc : undefined;
+      if (typeof enc === "string") {
+        const opened = openSealedReply(enc);
+        if (opened === "request-key") {
+          audit("error", res.status, { reply: "sealed with the request key" });
+          throw new BrokerError("unavailable", "broker reply was sealed with the request key (re-import the workflow, or update the broker to seal replies with the reply key)");
+        }
+        if (opened === null) {
+          audit("error", res.status, { reply: "sealed reply did not open" });
+          throw new BrokerError("unavailable", "broker reply could not be opened");
+        }
+        try { json = safeParseJson(opened); } catch { json = null; }
+        // Only reachable for a request-shaped body under the transitional BROKER_ALLOW_LEGACY_REPLY_KEY
+        // (one key, both directions): a reply is never request-shaped; refuse one that is.
+        if (looksLikeRequestEnvelope(json)) {
+          audit("error", res.status, { reply: "request envelope reflected as reply" });
+          throw new BrokerError("unavailable", "broker reply was not a reply");
+        }
+      } else if (!isTruthy(process.env["BROKER_ALLOW_PLAINTEXT_REPLY"])) {
+        audit("error", res.status, { reply: "not sealed" });
+        throw new BrokerError("unavailable", "broker reply was not sealed");
+      }
     }
     const result: AdapterResult<T> =
       json && typeof json === "object" && "success" in json ? (json as AdapterResult<T>) : { success: true, data: json as T };
+    // The gateway's own transport context must never come back as record data. A store that persisted the
+    // whole write payload (OmniStore did, before security audit BRK-1) holds the writer's `userContext` —
+    // bearer token included — inside its rows; drop it from anything a backend returns.
+    stripTransportContext(result.data, 0);
     audit(result.success === false ? "error" : "success", res.status, result.success === false ? { message: result.message } : undefined);
     return result;
   } catch (err) {
@@ -548,9 +640,15 @@ export async function probeVerifiableActions(
           : JSON.stringify(probe),
         signal: AbortSignal.timeout(8_000),
       });
-      let json = (await res.json().catch(() => ({}))) as { success?: boolean; message?: string; enc?: string; data?: { verified?: boolean } };
+      // The candidate URL is admin-supplied and unproven: read its reply bounded and prototype-safe,
+      // exactly as a live reply is (a probe answer is a few hundred bytes).
+      const probeText = await readReplyText(res, 256 * 1024).catch(() => "");
+      type ProbeReply = { success?: boolean; message?: string; enc?: string; data?: { verified?: boolean } };
+      let json: ProbeReply = {};
+      try { json = ((probeText ? safeParseJson(probeText) : null) ?? {}) as ProbeReply; } catch { json = {}; }
       if (psk && typeof json.enc === "string") {
-        const opened = openPayload(json.enc);
+        const o = openSealedReply(json.enc);
+        const opened = o === "request-key" ? null : o;
         // Untrusted broker reply — prototype-safe parse (see the response path above).
         json = opened ? (safeParseJson(opened) as typeof json) : {};
       }

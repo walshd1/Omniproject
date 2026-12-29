@@ -54,3 +54,12 @@ test("an INACTIVE local account does not trip the guard (it can't log in)", () =
   assert.equal(dir.localUsersActive(), false);
   assert.doesNotThrow(() => assertSessionSecretForLocalPrincipals(dir.localUsersActive(), {}));
 });
+
+test("SECRET-2: with local accounts, a committed placeholder secret is refused like the built-in default — except on a declared dev instance", () => {
+  for (const placeholder of ["dev-only-insecure-session-secret-change-me", "loadtest-not-a-secret-change-me"]) {
+    assert.throws(() => assertSessionSecretForLocalPrincipals(true, { SESSION_SECRET: placeholder, NODE_ENV: "production" }), /SESSION_SECRET must be set/);
+    assert.throws(() => assertSessionSecretForLocalPrincipals(true, { SESSION_SECRET: placeholder }), /SESSION_SECRET must be set/);
+  }
+  assert.doesNotThrow(() => assertSessionSecretForLocalPrincipals(true, { SESSION_SECRET: "dev-only-insecure-session-secret-change-me", OMNI_DEV_MODE: "1", NODE_ENV: "development" }));
+  assert.doesNotThrow(() => assertSessionSecretForLocalPrincipals(false, { SESSION_SECRET: "loadtest-not-a-secret-change-me" }));
+});
