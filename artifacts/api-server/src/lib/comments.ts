@@ -93,14 +93,19 @@ export async function listComments(roomId: string): Promise<Comment[]> {
   const entries = await sharedKv.list(roomPrefix(roomId));
   return entries
     .map((e) => safeParse(e.value))
-    .filter((c): c is Comment => !!c)
+    // The listing is by key PREFIX, so it can also match rows of a room whose id merely starts with this
+    // one. Only rows stamped with exactly this room belong to it (security audit F1).
+    .filter((c): c is Comment => !!c && c.roomId === roomId)
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1));
 }
 
 /** Read a single comment (for the authorization check on delete). */
 export async function getComment(roomId: string, commentId: string): Promise<Comment | null> {
   const raw = await sharedKv.get(keyOf(roomId, commentId));
-  return raw ? safeParse(raw) : null;
+  const comment = raw ? safeParse(raw) : null;
+  // `<roomId>:<commentId>` is a plain concatenation, so a crafted id containing ":" can address a row of
+  // ANOTHER room. The stored room is the truth.
+  return comment && comment.roomId === roomId && comment.id === commentId ? comment : null;
 }
 
 /** Delete a comment. Returns the deleted comment, or null if it didn't exist. */

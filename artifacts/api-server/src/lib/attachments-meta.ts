@@ -106,14 +106,18 @@ export async function listAttachments(roomId: string): Promise<Attachment[]> {
   const entries = await sharedKv.list(roomPrefix(roomId));
   return entries
     .map((e) => safeParse(e.value))
-    .filter((a): a is Attachment => !!a)
+    // Prefix listing can match rows of a room whose id merely starts with this one — keep only this room's
+    // own rows (security audit F1; see lib/comments).
+    .filter((a): a is Attachment => !!a && a.roomId === roomId)
     .sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : a.id < b.id ? -1 : 1));
 }
 
 /** Read a single pointer (for the download + the delete-authorization check). */
 export async function getAttachment(roomId: string, id: string): Promise<Attachment | null> {
   const raw = await sharedKv.get(keyOf(roomId, id));
-  return raw ? safeParse(raw) : null;
+  const att = raw ? safeParse(raw) : null;
+  // A crafted id containing ":" could otherwise address another room's pointer (see lib/comments getComment).
+  return att && att.roomId === roomId && att.id === id ? att : null;
 }
 
 /** Delete a pointer. Returns the deleted pointer (so the route can also drop the bytes), or null. */
