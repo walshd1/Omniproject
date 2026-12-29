@@ -207,8 +207,8 @@ importers:
         specifier: ^6.3.1
         version: 6.3.1
       nodemailer:
-        specifier: ^10.0.6
-        version: 10.3.1
+        specifier: ^11.4.0
+        version: 11.4.0
       openid-client:
         specifier: ^6.9.1
         version: 6.9.1
@@ -4032,8 +4032,8 @@ packages:
     resolution: {integrity: sha512-x0InOIyzgdk+eyaWaRJFH5snEtiImgBgblZ2CyPrLmqqcuMQkEvcDPHbzqbD8eDsSeJbVOjn+crzyzHaM4D+/A==}
     engines: {node: '>=18'}
 
-  nodemailer@10.3.1:
-    resolution: {integrity: sha512-uF0AFsJC07Y1vdW7p580DKAnh7rAO+4UPSSB3mDCPNDufoiaOebV6JmrzpxB14OjEEEiBsNdYoM2Y+fN8M7BBA==}
+  nodemailer@11.4.0:
+    resolution: {integrity: sha512-QBKGdTjfrPZQaqVYiq8fORsH4/kDb3gSoYtARkD0RPTP51OXm1eZdWW1lBapbTpHWq5vQrrL7vj60O3fYZzUSw==}
     engines: {node: '>=20.0.0'}
 
   npm-run-path@6.0.0:
@@ -8248,7 +8248,7 @@ snapshots:
 
   node-releases@2.0.56: {}
 
-  nodemailer@10.3.1: {}
+  nodemailer@11.4.0: {}
 
   npm-run-path@6.0.0:
     dependencies:
