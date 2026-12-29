@@ -11,7 +11,7 @@ import { runTaskBulk, taskBulkFingerprint, MAX_TASK_BULK_ITEMS } from "../lib/ta
 import { planTaskBulk } from "@workspace/backend-catalogue";
 import { mountEntity, type EntityDescriptor } from "../lib/entity-pipeline";
 import { mountCommand, type CommandDescriptor } from "../lib/action-base";
-import { assertTaskScope, filterTasksInScope, guardProjectScope } from "../lib/project-scope";
+import { assertTaskScope, filterTasksInScope, guardProjectScope, ownerTokens } from "../lib/project-scope";
 import { auditScopeDenied, recordRequestAudit } from "../lib/audit";
 import { getSession } from "./auth";
 import { parseOr400, v } from "../lib/validate";
@@ -74,8 +74,7 @@ function shiftReminder(reminderAt: string, oldRef: string, newDue: string): stri
 
 /** The caller's identity tokens, for the personal-task owner check. */
 function whoami(req: Request): string[] {
-  const s = getSession(req);
-  return [s?.sub, s?.email, s?.name].filter((x): x is string => typeof x === "string" && !!x);
+  return ownerTokens(getSession(req));
 }
 
 /** The scopes for resolving the task vocabulary on a write: programme from the query, project from the write

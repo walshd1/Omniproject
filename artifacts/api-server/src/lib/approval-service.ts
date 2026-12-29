@@ -77,11 +77,25 @@ export async function createProposal(input: { def: ChainDef; action: string; par
   return id;
 }
 
+/** One row of an approver's inbox. `relaxes` names the security settings a held change weakens — key names
+ *  only, never values (the patch itself stays sealed). Without it the approver signed a `settings.relax`
+ *  knowing nothing but the action name (security audit APPROVE-1). It is part of the proposal's `params`,
+ *  so the content hash the approver's passkey signs covers it. */
+export interface InboxEntry { id: string; action: string; stageId: string; proposedBy: string; createdAt: string; relaxes?: string[] }
+
+/** The cleartext `relaxes` summary a proposal's params carry, if any (bounded, strings only). */
+function relaxesOf(params: unknown): string[] | undefined {
+  const r = (params as { relaxes?: unknown } | null)?.relaxes;
+  if (!Array.isArray(r)) return undefined;
+  const names = r.filter((x): x is string => typeof x === "string" && x.length <= 80).slice(0, 100);
+  return names.length ? names : undefined;
+}
+
 /** Proposals awaiting `actor`'s decision: pending, actor eligible for the CURRENT stage, not the proposer,
  *  and hasn't already decided it. The approver's inbox. */
-export async function inboxFor(actor: Actor): Promise<Array<{ id: string; action: string; stageId: string }>> {
+export async function inboxFor(actor: Actor): Promise<InboxEntry[]> {
   const entries = await sharedKv.list(PROP_PREFIX);
-  const out: Array<{ id: string; action: string; stageId: string }> = [];
+  const out: InboxEntry[] = [];
   for (const { key, value } of entries) {
     let p: StoredProposal | null = null;
     try { p = safeParseJson<StoredProposal>(value); } catch { continue; }
@@ -91,7 +105,8 @@ export async function inboxFor(actor: Actor): Promise<Array<{ id: string; action
     if (actor.sub === p.state.proposedBy) continue;
     if (!isEligible(stage, actor)) continue;
     if (p.state.decisions.some((d) => d.stageId === stage.id && d.by === actor.sub)) continue;
-    out.push({ id: key.slice(PROP_PREFIX.length), action: p.action, stageId: stage.id });
+    const relaxes = relaxesOf(p.params);
+    out.push({ id: key.slice(PROP_PREFIX.length), action: p.action, stageId: stage.id, proposedBy: p.state.proposedBy, createdAt: p.createdAt, ...(relaxes ? { relaxes } : {}) });
   }
   return out;
 }

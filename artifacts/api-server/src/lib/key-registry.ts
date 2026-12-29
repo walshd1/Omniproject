@@ -54,11 +54,15 @@ function master(name: string): string {
     broker: process.env["BROKER_PSK"]?.trim(),
     audit: process.env["AUDIT_KEY"]?.trim(),
   };
+  // BROKER_PSK is shared with the broker (n8n holds it, as does anyone who can edit a workflow there), so
+  // it may only ever be the master for the `broker` key. It used to sit ahead of SESSION_SECRET in this
+  // fallback for EVERY name: with AUDIT_KEY and PROVENANCE_KEY unset — every shipped profile — the audit
+  // chain's key was derivable by the broker, which could then rewrite the audit trail and have it verify
+  // (security audit AUDITKEY-1). Gateway-only keys now fall back to gateway-only secrets.
+  const gatewayOnly = process.env["PROVENANCE_KEY"]?.trim() || process.env["SESSION_SECRET"]?.trim();
   return (
     perName[name] ||
-    process.env["PROVENANCE_KEY"]?.trim() ||
-    process.env["BROKER_PSK"]?.trim() ||
-    process.env["SESSION_SECRET"]?.trim() ||
+    gatewayOnly ||
     "omni-key-registry-dev-master-not-for-production"
   );
 }

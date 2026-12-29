@@ -117,7 +117,8 @@ export async function applySettingsGuarded(patch: Record<string, unknown>, propo
   // Seal the patch BEFORE it enters the queue — a relaxation may carry a secret, and the queue is shared
   // (fleet-wide under Redis). The `relaxes` summary (key names only, no values) is safe to return in the
   // clear so an approver knows WHAT is being weakened; the values stay sealed until the executor applies.
-  const params = { [SEALED_PATCH]: sealConfig(canonicalJson(normalized)) };
+  // `relaxes` rides in the params so the approver's inbox can show it AND the signed content hash covers it.
+  const params = { [SEALED_PATCH]: sealConfig(canonicalJson(normalized)), relaxes };
   const proposalId = await createProposal({ def, action: SETTINGS_RELAX_ACTION, params, proposedBy });
   return { applied: false, pending: { proposalId, relaxes } };
 }
