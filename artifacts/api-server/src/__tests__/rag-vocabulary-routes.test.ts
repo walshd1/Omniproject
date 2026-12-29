@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  *  - PUT  /api/rag-vocabulary — write the org-scope override (admin/PMO); a plain member is forbidden.
  */
 
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rag-vocab-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

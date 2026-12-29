@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * half of "reports are data in the deployment's JSON store, bound to a registered renderer — never in code".
  * The composition gate reads the `methodology-composition` config def, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "reports-store-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

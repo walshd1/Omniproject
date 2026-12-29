@@ -109,13 +109,16 @@ Limits worth knowing:
 - Upgrading: **re-import** the workflow after updating — an older copy has no gateway
   authentication and reads the request body as plaintext, which a production gateway never sends.
 - `verify-backend --webhook` needs `BROKER_PSK` in its environment to probe an authenticated workflow.
-- **No execution data is stored.** A workflow's execution data would include the opened request —
+- **No opened request is stored.** A workflow's execution data would include the opened request —
   the signed-in user's bearer token among it — so every shipped workflow sets its own n8n settings to
-  save nothing (success, error, manual runs and progress). CI reads n8n's database after the live run
-  to confirm it is empty. The cost is that n8n's execution list is empty for these workflows: to debug
-  a run, switch saving on for that workflow in the editor (Workflow settings) and off again afterwards —
-  while it is on, treat the n8n database as holding credentials. A workflow imported before this change
-  still saves its executions: **re-import it**.
+  save nothing (success, error, manual runs and progress). What that leaves depends on the n8n version.
+  n8n 1.x deletes the execution outright. n8n 2.x keeps a stub of each execution holding the request as
+  it arrived on the wire — still sealed, so it opens only with `BROKER_PSK` — until n8n's own pruning
+  removes it. CI reads n8n's database after the live run, on both versions, and fails if it finds the
+  user's token or the gate's output there. Either way n8n's execution list shows no run data for these
+  workflows: to debug a run, switch saving on for that workflow in the editor (Workflow settings) and off
+  again afterwards — while it is on, treat the n8n database as holding credentials. A workflow imported
+  before this change still saves its executions: **re-import it**.
 - **Revoking a key.** Revoking the broker key in the gateway moves the gateway to a new key version;
   set `OMNI_BROKER_MIN_KEY_VERSION` on n8n to that version and restart n8n, and requests signed under
   the retired one are refused there too. That covers a leaked *derived* key. If `BROKER_PSK` itself has

@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * PATCH /settings that selects a provider OUTSIDE it is rejected (400); "none" is always allowed; an
  * unrestricted (null) allowlist permits everything.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ai-allowlist-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

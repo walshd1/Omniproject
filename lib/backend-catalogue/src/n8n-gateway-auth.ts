@@ -36,7 +36,7 @@
  *     same answer for every caller and it is how an operator finds the missing piece;
  *   - `OMNI_BROKER_MIN_KEY_VERSION=N` refuses a request signed under a broker-key version below N, which
  *     is how a key revoked in the gateway is retired on the n8n side without changing `BROKER_PSK`;
- *   - the workflow stores NO execution data (see {@link NO_EXECUTION_DATA}): the opened request carries
+ *   - the workflow saves NO run data (see {@link NO_EXECUTION_DATA}): the opened request carries
  *     the signed-in user's credential, and n8n would otherwise keep it in its database until pruned.
  *
  * The node sources are plain strings (n8n runs them, not us), kept dependency-free and pure so the
@@ -56,9 +56,11 @@ export const VERIFY_PROBE_EXPR = "={{ $json.omniAuth.probe }}";
 export const SEAL_REPLY_NODE = "Seal reply";
 
 /**
- * Workflow settings that stop n8n persisting execution data. Every execution of these workflows holds
- * the OPENED request — the signed-in user's bearer token included — in the data of its first nodes, and
+ * Workflow settings that stop n8n persisting run data. Every execution of these workflows holds the
+ * OPENED request — the signed-in user's bearer token included — in the data of its first nodes, and
  * n8n's default is to write that to its database and keep it until pruning (security audit BRK-10).
+ * With these, n8n 1.x deletes the execution; n8n 2.x keeps a stub holding the request as it ARRIVED
+ * (still sealed) until it prunes it. The live-n8n job checks the database for the opened form on both.
  * Applied by {@link withGatewayAuth}, so generated and hand-maintained workflows both carry it. To debug
  * a run, switch saving back on for that workflow in the n8n editor and off again afterwards. The
  * replay memory is workflow STATIC data, which n8n saves separately and is not affected.
@@ -297,7 +299,7 @@ const suffixed = (base: string, n: number) => (n === 0 ? base : `${base} ${n + 1
  * `Gateway auth → Authentic?` (false → a 401 `Reject`) and then a `Verify probe?` that answers the
  * Configurator's dry run with a no-op, every Respond-to-Webhook node is preceded by `Seal reply`, and
  * lookups of the raw webhook item are pointed at the opened envelope. The workflow's settings are set
- * to store no execution data.
+ * to save no run data.
  *
  * Pure, deterministic (ids come from `nextId`) and IDEMPOTENT — wrapping an already-wrapped workflow
  * only refreshes the two Code nodes' source, so the hand-maintained blueprints can be re-run through it

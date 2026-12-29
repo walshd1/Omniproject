@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { startHarness, cookie, type Harness } from "./_harness";
 
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 process.env["CSRF_DISABLED"] = "true";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "users-hardening-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;

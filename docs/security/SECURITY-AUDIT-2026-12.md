@@ -66,7 +66,7 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 | BRK-7 | An OmniProject API token is not forwarded to the broker as the caller's credential. | `lib/api-token.test.ts` |
 | BRK-8 | The generic command edge is behind the broker key guard. | `__tests__/command-edge-key-guard.test.ts` |
 | BRK-9 | A broker reply larger than `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused instead of buffered. | `broker/broker-wire-hardening.test.ts` |
-| BRK-10 | The verify probe's reply is read bounded and prototype-safe. Shipped workflows store no n8n execution data; a `401` no longer says which check refused the request; `OMNI_BROKER_MIN_KEY_VERSION` retires a broker-key version on the n8n side; `Seal reply` seals by key when it cannot read the gate's verdict. | `broker/n8n-gateway-auth.test.ts`, `lib/backend-catalogue/src/workflow-generator.test.ts`, the live-n8n CI job |
+| BRK-10 | The verify probe's reply is read bounded and prototype-safe. Shipped workflows tell n8n to save nothing of an execution, so the opened request (the user's token) is not written to its database; a `401` no longer says which check refused the request; `OMNI_BROKER_MIN_KEY_VERSION` retires a broker-key version on the n8n side; `Seal reply` seals by key when it cannot read the gate's verdict. | `broker/n8n-gateway-auth.test.ts`, `lib/backend-catalogue/src/workflow-generator.test.ts`, the live-n8n CI job |
 | F5 | Artifact-store filenames are injective: an id with special characters gets a hash-suffixed name, and its scope is stored inside the sealed file. | `lib/artifact-store.test.ts` |
 | F7 | A collaboration stream cannot be opened under a client id another participant holds; comments are budgeted per account per hour (`COMMENTS_MAX_PER_USER_HOUR`, default 300). | `__tests__/collab-routes.test.ts`, `lib/comments.test.ts` |
 | AUTHN-8 | A per-session revoke reaches every replica: a replica re-asks the shared store on first sight, after a failed read and every `SESSION_REVOKE_RECHECK_SECONDS` (15), and the request waits for the answer. | `__tests__/fleet-session-revocation.test.ts` |
@@ -87,7 +87,7 @@ The six findings the first pass left partly open are closed. Each fix changes a 
 | SECRET-2 | A short `SESSION_SECRET` was reported. | Refused at boot on a production-like deployment. `AT_REST_SECRET` is the way to replace it and keep sealed data; `SESSION_SECRET_ALLOW_SHORT=true` boots unchanged meanwhile. |
 | AUDITKEY-1 | A link sealed under a retired audit-key version verified. | Refused: the key version may not go backwards, nor appear after the point the chain records it was retired. The version is restored from the chain head, not only from `SECURITY_STATE_FILE`. |
 | AUTHN-9 | `REDIS_URL` set but no Redis: SAML ran with no request binding. | SAML sign-in is refused until Redis works or `SAML_STRICT_REPLAY` is set. |
-| BRK-10 | n8n kept the opened request (the user's token) as execution data; a `401` named the failed check; a key revoked in the gateway still worked on n8n. | Workflows store no execution data; a `401` says only that it was refused; `OMNI_BROKER_MIN_KEY_VERSION` retires a version on n8n. |
+| BRK-10 | n8n kept the opened request (the user's token) as execution data; a `401` named the failed check; a key revoked in the gateway still worked on n8n. | n8n is told to save nothing, and the opened request is not stored (n8n 2.x keeps the still-sealed request until it prunes it); a `401` says only that it was refused; `OMNI_BROKER_MIN_KEY_VERSION` retires a version on n8n. |
 | CI-4 | Branches other than `main` installed the latest pnpm. | One exact pnpm version on every branch. |
 
 ## Residual behaviour
@@ -108,8 +108,13 @@ None of these is an open finding; each is a bounded behaviour of a fix that an o
   set by the operator after a revocation; it is not pushed from the gateway. Every version derives from
   `BROKER_PSK`, so if that leaks it must be changed on both sides. n8n's replay memory is per workflow
   and best-effort across workers in queue mode, as before.
-- **BRK-10 — debugging.** With no execution data, n8n's execution list is empty for these workflows;
-  saving has to be switched on per workflow to debug a run, and the database holds credentials while it is.
+- **BRK-10 — what n8n 2.x keeps.** With saving switched off, n8n 1.x deletes the execution. n8n 2.x
+  keeps a stub of each execution that holds the request as it arrived: sealed, so the token inside opens
+  only with `BROKER_PSK`. Someone who takes the n8n database alone gets nothing readable; someone who
+  takes the database and n8n's environment can open the requests n8n has not yet pruned. The live-n8n
+  job reads the database on both versions and fails if the token or the gate's output is in it.
+- **BRK-10 — debugging.** n8n's execution list shows no run data for these workflows; saving has to be
+  switched on per workflow to debug a run, and the database holds credentials while it is.
 - **F5 — upgrade note.** A collection whose user, programme or project id contains a character outside
   `A–Z a–z 0–9 _ . @ -` (or is longer than 200 characters) moves to a new filename and the old file is no
   longer read. The old name cannot be adopted automatically, because that name is exactly what two ids

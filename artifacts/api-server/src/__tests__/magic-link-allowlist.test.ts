@@ -11,7 +11,7 @@ import path from "node:path";
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "magic-allow-"));
 process.env["OMNI_CONFIG_DIR"] = DIR;
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 process.env["CSRF_DISABLED"] = "true";
 process.env["MAGIC_LINK_ENABLED"] = "true";
 process.env["MAGIC_LINK_ALLOWED"] = "example.org";

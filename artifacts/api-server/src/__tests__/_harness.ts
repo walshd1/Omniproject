@@ -13,7 +13,7 @@ import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
-export const TEST_SECRET = "integration-harness-secret-0123456789";
+export const TEST_SECRET = "integration-harness-secret-for-tests-only";
 
 // Only seed if a test file hasn't already chosen its own values.
 process.env["SESSION_SECRET"] ??= TEST_SECRET;

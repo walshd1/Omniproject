@@ -9,7 +9,7 @@ import { startHarness, stepUpAdminCookie, adminCookie, type Harness } from "./_h
  * Instance recovery key (IRK) + portable backup over the REAL app: reveal-once, portable backup sealed under
  * the IRK, and restore-with-old-key → rotate → new key. CSRF off so the test can drive the authed POSTs.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 process.env["CSRF_DISABLED"] = "true";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "instance-key-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;

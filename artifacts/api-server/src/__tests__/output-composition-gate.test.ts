@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * uncurated (null) composition leaves every output on, so default behaviour is unchanged. The composition
  * lives in the composition model as the `methodology-composition` config def, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "output-composition-gate-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

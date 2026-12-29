@@ -100,8 +100,8 @@ changes need operator or client action:
 - **SAML with `REDIS_URL` set but no working Redis.** SAML sign-in answers 503 instead of running with
   no request binding. Fix the Redis connection (is `ioredis` installed?), or set `SAML_STRICT_REPLAY=1`
   (bind with a per-replica cache: one replica, or sticky sessions) or `=0` (knowingly unbound).
-- **n8n keeps no execution history for these workflows.** Re-imported workflows set n8n to store no
-  execution data, because it contains the signed-in user's token. To debug a run, switch saving on for
+- **n8n keeps no run data for these workflows.** Re-imported workflows tell n8n to save nothing of an
+  execution, because it contains the signed-in user's token. To debug a run, switch saving on for
   that workflow in the n8n editor and off again afterwards. A `401` from a workflow no longer says which
   check failed; set `OMNI_BROKER_VERBOSE_REJECT=true` on n8n while setting a host up.
 - **CI installs one pinned pnpm on every branch** (it floated to the latest on `next` and feature
@@ -258,9 +258,11 @@ changes need operator or client action:
 - **Broker.** The generic command route is behind the broker key guard; a reply larger than
   `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused; an OmniProject API token is not forwarded as a backend
   credential; the workflow verify probe's reply is read bounded.
-- **n8n workflows keep and reveal less (BRK-10).** Shipped workflows store no n8n execution data (it
-  held the opened request, the user's token included; CI reads n8n's database after the live run to
-  confirm). A refusal says only that the request was refused, not which check it reached.
+- **n8n workflows keep and reveal less (BRK-10).** Shipped workflows tell n8n to save nothing of an
+  execution (it held the opened request, the user's token included). n8n 1.x then deletes the execution;
+  n8n 2.x keeps a stub holding the request as it arrived, still sealed, until it prunes it. CI reads
+  n8n's database after the live run and fails if the token or the opened request is there.
+  A refusal says only that the request was refused, not which check it reached.
   `OMNI_BROKER_MIN_KEY_VERSION` on n8n retires a broker-key version revoked in the gateway. `Seal reply`
   seals whenever the host holds a key, even if the gate node has been renamed. **Re-import** to pick
   these up.

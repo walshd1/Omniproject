@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  */
 
 // The labels live in the sealed store now, so enable it on a temp dir before the app boots.
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "priority-labels-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

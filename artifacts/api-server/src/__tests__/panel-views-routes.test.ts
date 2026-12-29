@@ -10,7 +10,7 @@ import { startHarness, adminCookie, memberCookie, type Harness } from "./_harnes
  * PUT follows the collection edit-policy (default user-editable, admin can lock/raise). Malformed entries 400.
  * panelViews + collectionEditRoles are config defs now, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "panel-views-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

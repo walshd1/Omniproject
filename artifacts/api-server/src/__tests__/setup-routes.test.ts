@@ -7,7 +7,7 @@ process.env["PUBLIC_URL"] = "https://setup-test.omni.example";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 process.env["OMNI_CONFIG_DIR"] = fs.mkdtempSync(path.join(os.tmpdir(), "setup-routes-"));
 import { startHarness, adminCookie, stepUpAdminCookie, type Harness } from "./_harness";
 
