@@ -463,12 +463,14 @@ test("BRK-10: OMNI_BROKER_MIN_KEY_VERSION retires a broker-key version on the n8
 });
 
 test("BRK-10: `Seal reply` seals by KEY when it cannot read the gate's verdict (a renamed gate node)", () => {
-  const answer = { success: true, data: [{ id: "p1" }], message: "ok" };
+  // A long marker: the sealed text is random base64url, so a two-character id would turn up in it by
+  // chance every few dozen runs.
+  const answer = { success: true, data: [{ id: "plaintext-marker-project-0001" }], message: "ok" };
   // The lookup of the gate node fails: with a key on the host the reply is sealed anyway…
   const [sealed] = runCode(SEAL_JS, answer, {});
   assert.equal(typeof sealed!["enc"], "string");
   assert.match(String(sealed!["enc"]), /^r2\./);
-  assert.equal(JSON.stringify(sealed).includes("p1"), false, "no plaintext in the reply");
+  assert.equal(JSON.stringify(sealed).includes("plaintext-marker-project-0001"), false, "no plaintext in the reply");
   // …an unsealed (dev) conversation the gate vouched for is still answered in plaintext…
   assert.deepEqual(runCode(SEAL_JS, answer, { [GATEWAY_AUTH_NODE]: { omniAuth: { ok: true, sealed: false } } })[0], answer);
   // …and a host with no key has nothing to seal with.
