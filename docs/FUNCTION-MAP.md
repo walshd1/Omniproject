@@ -2687,6 +2687,15 @@ LOGGING SYNC — the opt-in egress of the gateway's own event log to an external
 | `resolveLoggingSync` | The resolved logging-sync config (org config def → env base → off). |
 | `isTimeTravelEnabled` | True when historical time-travel is available (operator opted into the log-sync egress). |
 
+### `artifacts/api-server/src/lib/magic-link-allowlist.ts`
+
+The magic-link sign-in allow-list (`MAGIC_LINK_ALLOWED`) — who may sign in by e-mailed link.
+
+| Function | What it does |
+| --- | --- |
+| `magicLinkRestricted` | Whether a `MAGIC_LINK_ALLOWED` list is configured at all. |
+| `magicLinkAdmits` | May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different domain). |
+
 ### `artifacts/api-server/src/lib/magic-link.ts`
 
 Magic-link / email-OTP — passwordless sign-in for orgs with NO IdP (the charity/SME / homelab who haven't wired OIDC or SAML and don't want a directory).
@@ -2694,8 +2703,6 @@ Magic-link / email-OTP — passwordless sign-in for orgs with NO IdP (the charit
 | Function | What it does |
 | --- | --- |
 | `magicLinkEnabled` | Magic-link / email-OTP — passwordless sign-in for orgs with NO IdP (the charity/SME / homelab who haven't wired OIDC or SAML and don't want a directory). |
-| `magicLinkRestricted` | Whether a `MAGIC_LINK_ALLOWED` list is configured at all. |
-| `magicLinkAdmits` | May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different domain). |
 | `isValidEmail` | A lightweight, dependency-free email shape check (not RFC-exhaustive) bounded to 254 chars. |
 | `guestPortalEnabled` | Whether the client-facing GUEST portal is enabled. |
 | `mintMagicToken` | Mint a sealed, single-use, time-boxed magic token for an email. |

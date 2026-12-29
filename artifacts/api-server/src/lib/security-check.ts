@@ -19,7 +19,7 @@ import { isProductionLike } from "./dev-mode-guard";
 import { isDemoAuthFrom } from "./auth-config";
 import { isBlockedHostLiteral } from "./ip-ranges";
 import { SESSION_SECRET_MIN_LENGTH } from "./session-secret-guard";
-import { magicLinkRestricted } from "./magic-link";
+import { magicLinkRestricted } from "./magic-link-allowlist";
 
 export type Severity = "critical" | "warn" | "info";
 
