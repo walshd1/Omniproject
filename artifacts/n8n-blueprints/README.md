@@ -102,6 +102,15 @@ Limits worth knowing:
 - Upgrading: **re-import** the workflow after updating — an older copy has no gateway
   authentication and reads the request body as plaintext, which a production gateway never sends.
 - `verify-backend --webhook` needs `BROKER_PSK` in its environment to probe an authenticated workflow.
+- n8n stores each execution's data, and a workflow's execution data includes the opened request —
+  the signed-in user's bearer token among it — until n8n prunes it (14 days by default). Treat the
+  n8n database as holding credentials: keep it private, and where you do not need the history set
+  `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none` (and consider `EXECUTIONS_DATA_MAX_AGE` in hours) on n8n.
+- Revoking a broker key version in the gateway stops the GATEWAY using it; these workflows keep
+  accepting whatever `BROKER_PSK` their n8n was started with. To cut off a leaked key, change
+  `BROKER_PSK` on both sides and restart n8n.
+- The gate's 401 answers say why a request was refused (stale, replayed, bad signature). That is
+  for the operator wiring it up; none of those reasons helps a caller who does not hold the key.
 
 Generated workflows include a **verify short-circuit**: when the verifier sends
 `{ "verify": true }`, the workflow returns a no-op acknowledgement so probing

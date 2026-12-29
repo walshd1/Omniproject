@@ -140,3 +140,18 @@ test("operator-pinned attestation roots are loaded from WEBAUTHN_ATTESTATION_ROO
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("AUTHN-10: the attestation policy holds at USE — a key enrolled before it was required stops being accepted", async () => {
+  const { credentialsFor, credentialMeetsPolicy } = await import("./passkey");
+  delete process.env["WEBAUTHN_REQUIRE_ATTESTATION"];
+  const auth = new SoftAuthenticator();
+  await enrol("u-late-policy", auth); // un-attested, accepted under the default policy
+  assert.ok(await getCredential("u-late-policy", auth.credentialId), "usable while attestation is optional");
+  process.env["WEBAUTHN_REQUIRE_ATTESTATION"] = "true";
+  try {
+    assert.equal(await getCredential("u-late-policy", auth.credentialId), null, "no assertion path can look it up any more");
+    const still = await credentialsFor("u-late-policy");
+    assert.equal(still.length, 1, "it stays listed (so it can be shown and revoked)…");
+    assert.equal(credentialMeetsPolicy(still[0]!), false, "…but does not meet the policy");
+  } finally { delete process.env["WEBAUTHN_REQUIRE_ATTESTATION"]; }
+});

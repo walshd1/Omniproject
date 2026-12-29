@@ -640,7 +640,12 @@ export async function probeVerifiableActions(
           : JSON.stringify(probe),
         signal: AbortSignal.timeout(8_000),
       });
-      let json = (await res.json().catch(() => ({}))) as { success?: boolean; message?: string; enc?: string; data?: { verified?: boolean } };
+      // The candidate URL is admin-supplied and unproven: read its reply bounded and prototype-safe,
+      // exactly as a live reply is (a probe answer is a few hundred bytes).
+      const probeText = await readReplyText(res, 256 * 1024).catch(() => "");
+      type ProbeReply = { success?: boolean; message?: string; enc?: string; data?: { verified?: boolean } };
+      let json: ProbeReply = {};
+      try { json = ((probeText ? safeParseJson(probeText) : null) ?? {}) as ProbeReply; } catch { json = {}; }
       if (psk && typeof json.enc === "string") {
         const o = openSealedReply(json.enc);
         const opened = o === "request-key" ? null : o;

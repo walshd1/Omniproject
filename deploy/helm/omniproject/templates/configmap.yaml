@@ -12,9 +12,8 @@ data:
   # OTLP telemetry — export spans + push metrics to the collector (additive to /api/metrics).
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.otel.endpoint | quote }}
   OTEL_SERVICE_NAME: {{ .Values.otel.serviceName | quote }}
-  {{- with .Values.otel.headers }}
-  OTEL_EXPORTER_OTLP_HEADERS: {{ . | quote }}
-  {{- end }}
+  # OTEL_EXPORTER_OTLP_HEADERS usually carries the collector's API key, so it is rendered into the
+  # Secret (templates/secret.yaml), never here. With secret.existingSecret, put it in that Secret.
   {{- with .Values.otel.metricExportIntervalMs }}
   OTEL_METRIC_EXPORT_INTERVAL: {{ . | quote }}
   {{- end }}

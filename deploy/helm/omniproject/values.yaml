@@ -184,7 +184,8 @@ otel:
   enabled: false
   endpoint: ""              # e.g. http://otel-collector:4318 — enables span + metric export
   serviceName: "omniproject-gateway"
-  headers: ""               # comma-separated k=v (e.g. api-key=...)
+  headers: ""               # comma-separated k=v (e.g. api-key=...). A credential: rendered into the Secret,
+                            # not the ConfigMap. With secret.existingSecret, set OTEL_EXPORTER_OTLP_HEADERS there.
   metricExportIntervalMs: "" # default 60000 when unset
 
 # ── Sensitive configuration (rendered into a Secret, wired via envFrom) ───────────────────────

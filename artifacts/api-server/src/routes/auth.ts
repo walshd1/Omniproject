@@ -34,7 +34,7 @@ import { isDevMode } from "../lib/dev-mode";
 import { isDemoAuthFrom, localPasswordsAllowed } from "../lib/auth-config";
 import { isDemoAuth } from "../lib/auth-runtime";
 import { getActiveUserByUserName, createUser, localAuthEstablished, userDirectoryEnabled, localAdminRequiresPasskey } from "../lib/user-directory";
-import { credentialsFor, getCredential, issueChallenge, consumeChallenge, verifyWebAuthnAssertion, AssertionError } from "../lib/passkey";
+import { credentialsFor, credentialMeetsPolicy, getCredential, issueChallenge, consumeChallenge, verifyWebAuthnAssertion, AssertionError } from "../lib/passkey";
 import { verifyPassword, setPassword, credentialsEnabled, assertPasswordPolicy } from "../lib/user-credentials";
 import { generateTotpSecret, otpauthUrl, generateRecoveryCodes, verifyTotpStep } from "../lib/totp";
 import { totpStoreEnabled, totpStatus, getTotp, beginEnrolment, confirmEnrolment, recordStep, consumeRecovery, disableTotp, type TotpRecord } from "../lib/totp-store";
@@ -43,7 +43,7 @@ import { effectiveSession } from "../lib/impersonation";
 import { seal, open, sealFor, openFor } from "../lib/session-crypto";
 import { isSessionExpired, timeoutPolicy, sessionCookieMaxAgeMs } from "../lib/session-timeout";
 import { currentVersion, isActive, userSessionsRevokedAt, revokeUserSessions } from "../lib/key-registry";
-import { registerSession, issueSequence, checkSequence, noteSession, listUserSessions, revokeSession, revokeOtherSessions, isSessionRevoked, sessionPublicId } from "../lib/session-registry";
+import { registerSession, issueSequence, checkSequence, noteSession, listUserSessions, revokeSession, revokeOtherSessions, isSessionRevoked, pendingRevokeCheck, sessionPublicId } from "../lib/session-registry";
 import { requireTls } from "../lib/deployment-profile";
 import { isProductionLike } from "../lib/dev-mode-guard";
 import { ensureCsrfCookie, setCsrfCookie, newCsrfToken } from "../lib/csrf";
@@ -329,6 +329,28 @@ export function slideSession(req: Request, res: Response, next: NextFunction): v
     }
   }
   next();
+}
+
+/** How long a request waits for the fleet's answer about its session before going ahead without one. */
+const FLEET_REVOKE_WAIT_MS = 500;
+
+/**
+ * In a declared fleet, hold a request until this replica knows whether its session was revoked elsewhere.
+ *
+ * Reading a session is synchronous and answers from this replica's memory; the shared revoke marker is
+ * fetched in the background. Left at that, the request that TRIGGERS the fetch is served before the answer
+ * arrives — one free request per replica for a signed-out cookie. This gate waits for that fetch (bounded
+ * by FLEET_REVOKE_WAIT_MS, so a slow store costs latency, never an outage); every later read of the
+ * session in the same request then sees the revoke. A no-op without REDIS_URL, without a session, and
+ * whenever this replica already has a recent answer (security audit AUTHN-8).
+ */
+export function fleetRevocationGate(req: Request, _res: Response, next: NextFunction): void {
+  const session = readSession(req); // kicks the fleet check when this replica has no recent answer
+  const pending = session?.salt ? pendingRevokeCheck(session.salt) : undefined;
+  if (!pending) { next(); return; }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, FLEET_REVOKE_WAIT_MS); timer.unref?.(); });
+  void Promise.race([pending, timeout]).finally(() => { if (timer) clearTimeout(timer); next(); });
 }
 
 /**
@@ -888,8 +910,11 @@ const stepUpScope = (sub: string): string => `auth-stepup:${sub}`;
 router.post("/auth/passkey/step-up/challenge", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
-  const creds = await credentialsFor(s.sub);
-  if (!creds.length) { res.status(409).json({ error: "No passkey is enrolled for this account. Enrol one first.", needsEnrolment: true }); return; }
+  const enrolled = await credentialsFor(s.sub);
+  if (!enrolled.length) { res.status(409).json({ error: "No passkey is enrolled for this account. Enrol one first.", needsEnrolment: true }); return; }
+  // Only keys that meet the attestation policy in force NOW are offered (AUTHN-10).
+  const creds = enrolled.filter(credentialMeetsPolicy);
+  if (!creds.length) { res.status(409).json({ error: "This deployment now only accepts attested, hardware-backed passkeys. Enrol one that qualifies.", needsEnrolment: true }); return; }
   const challenge = await issueChallenge(stepUpScope(s.sub), s.sub);
   res.json({ challenge, rpId: webauthnRpId(), credentialIds: creds.map((c) => c.credentialId) });
 });

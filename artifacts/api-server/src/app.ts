@@ -22,7 +22,7 @@ import { isDevMode } from "./lib/dev-mode";
 import { httpRequestStarted, recordHttpRequest } from "./lib/runtime-metrics";
 import { errorHandler } from "./lib/error-handler";
 import { compression } from "./lib/compression";
-import { slideSession } from "./routes/auth";
+import { slideSession, fleetRevocationGate } from "./routes/auth";
 import { csrfGuard } from "./lib/csrf";
 import { loadSecurityState } from "./lib/security-state";
 import { hydrateVault } from "./lib/vault";
@@ -214,6 +214,9 @@ app.use((_req, res, next) => {
 });
 
 app.use(cookieParser(SESSION_SECRET));
+// In a declared fleet (REDIS_URL): wait for the shared store's answer on whether this session was signed
+// out on another replica, before anything below reads it. A no-op otherwise.
+app.use(fleetRevocationGate);
 // Enforce + slide the session idle/absolute timeout before any route reads it.
 app.use(slideSession);
 // CSRF: reject cross-origin / token-less cookie-authenticated mutations. Runs after

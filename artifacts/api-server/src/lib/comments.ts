@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { envInt } from "./env-config";
 import { sharedKv } from "./shared-state";
 import { safeParseJson } from "./safe-json";
@@ -37,6 +37,21 @@ const PREFIX = "comments:";
 // Per-room comment retention cap (oldest trimmed beyond it). Tunable for storage-governance needs.
 const MAX_PER_ROOM = envInt("COMMENTS_MAX_PER_ROOM", 500, { min: 1 });
 const TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90-day soft retention in the ephemeral seam (bounds Redis growth)
+
+/** Comments one account may post per hour across ALL rooms (`COMMENTS_MAX_PER_USER_HOUR`, default 300;
+ *  0 disables). Rooms are capped individually, but room ids are caller-chosen, so the per-room cap alone
+ *  does not bound what one writer can put into the shared store. */
+const maxPerUserHour = (): number => envInt("COMMENTS_MAX_PER_USER_HOUR", 300, { min: 0 });
+
+/** Count one comment against the author's hourly budget; false once the budget is spent. */
+export async function withinCommentBudget(sub: string, now: number = Date.now()): Promise<boolean> {
+  const max = maxPerUserHour();
+  if (max === 0) return true;
+  // A fixed clock-hour bucket (the hour is in the key), so steady use never accumulates across hours.
+  const HOUR = 60 * 60 * 1000;
+  const key = `commentbudget:${createHash("sha256").update(sub).digest("hex").slice(0, 32)}:${Math.floor(now / HOUR)}`;
+  return (await sharedKv.incr(key, 1, { ttlMs: HOUR })) <= max;
+}
 
 const keyOf = (roomId: string, id: string) => `${PREFIX}${roomId}:${id}`;
 const roomPrefix = (roomId: string) => `${PREFIX}${roomId}:`;

@@ -45,7 +45,7 @@ services:
 
   # ── n8n main (handles webhooks; offloads execution to workers) ───────────────
   n8n:
-    image: n8nio/n8n:1.123.61
+    image: n8nio/n8n:1.123.111
     depends_on:
       redis: { condition: service_healthy }
       n8n-db: { condition: service_healthy }
@@ -83,7 +83,7 @@ services:
 
   # ── n8n worker(s) — the horizontal scale unit (--scale n8n-worker=N) ─────────
   n8n-worker:
-    image: n8nio/n8n:1.123.61
+    image: n8nio/n8n:1.123.111
     command: ["worker"]
     depends_on:
       n8n: { condition: service_healthy }

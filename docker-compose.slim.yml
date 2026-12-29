@@ -96,7 +96,7 @@ services:
 
   # ── n8n (single standalone broker, sqlite — no separate DB container) ──────
   n8n:
-    image: n8nio/n8n:1.123.61   # pinned for reproducibility; matches the other profiles
+    image: n8nio/n8n:1.123.111   # pinned for reproducibility; matches the other profiles
     container_name: omni-n8n
     # Loopback-only: the editor is administrative, not meant for the LAN. The
     # shell reaches n8n in-network via http://n8n:5678.

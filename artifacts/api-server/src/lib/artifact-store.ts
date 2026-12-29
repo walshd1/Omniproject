@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { SealedFile } from "./sealed-file";
 import { safeParseJson } from "./safe-json";
@@ -108,13 +109,47 @@ const MAX_PER_COLLECTION = 1000;
 const UNSAFE = /[^a-zA-Z0-9_.@-]/g;
 const safeToken = (s: string): string => s.replace(UNSAFE, "_").slice(0, 200) || "_";
 
+/**
+ * The filename token for a scope id — INJECTIVE, so two different ids never share a file.
+ *
+ * `safeToken` alone is lossy: `jo+smith@corp.io` and `jo_smith@corp.io` both became `jo_smith@corp.io`,
+ * so one account read and overwrote the other's private collections, and a project id differing only in
+ * a special character shared its neighbour's (security audit F5). An id made only of filename-safe
+ * characters keeps its own name (no file moves for the common case: UUIDs, numeric ids, plain e-mail
+ * addresses). Any other id — one `safeToken` would alter or truncate — gets `<safe>~<sha256 prefix>`;
+ * `~` is not a filename-safe character here, so no plain id can spell a hashed name.
+ */
+function scopeIdToken(id: string): string {
+  const safe = safeToken(id);
+  if (safe === id) return id;
+  return `${safe.slice(0, 160)}~${crypto.createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
+}
+
 /** The scope's collection filename. */
 function scopeFileName(scope: ArtifactScope): string {
   if (scope.kind === "org") return "org.json";
   if (scope.kind === "system") return "system.json";
-  if (scope.kind === "user") return `user-${safeToken(scope.sub)}.json`;
-  if (scope.kind === "programme") return `programme-${safeToken(scope.programmeId)}.json`;
-  return `project-${safeToken(scope.projectId)}.json`;
+  if (scope.kind === "user") return `user-${scopeIdToken(scope.sub)}.json`;
+  if (scope.kind === "programme") return `programme-${scopeIdToken(scope.programmeId)}.json`;
+  return `project-${scopeIdToken(scope.projectId)}.json`;
+}
+
+/** True when the scope's filename is a hashed one, i.e. the filename alone cannot give the id back. */
+function scopeNameIsHashed(scope: ArtifactScope): boolean {
+  return scopeFileName(scope).includes("~");
+}
+
+/** A hashed-name collection is stored with its scope, so a portfolio sweep can recover the real id. */
+interface ScopedEnvelope<T> { v: 1; scope: ArtifactScope; items: T[] }
+
+/** Items from a collection's decrypted text: a plain array (every plain-name file) or a scoped envelope. */
+function itemsOf<T>(raw: string | null): { items: T[]; scope: ArtifactScope | null } {
+  if (raw === null) return { items: [], scope: null };
+  const parsed = safeParseJson(raw);
+  if (Array.isArray(parsed)) return { items: parsed as T[], scope: null };
+  const env = parsed as Partial<ScopedEnvelope<T>> | null;
+  if (env && typeof env === "object" && Array.isArray(env.items)) return { items: env.items, scope: (env.scope as ArtifactScope | undefined) ?? null };
+  return { items: [], scope: null };
 }
 
 /** Resolve `parts` under the `<dir>/artifacts` base, or null if any component would escape it. A
@@ -165,17 +200,16 @@ function readCollection<T>(type: string, scope: ArtifactScope): T[] {
   // The decrypted string is memoised per (path, mtime, size) when SEALED_READ_CACHE is on (SCALING.md §4);
   // parse still runs per call so every caller gets a FRESH array (no shared-mutable-state — read-modify-write
   // callers like putArtifact/deleteArtifact mutate their own copy). A write bumps mtime → the next read misses.
-  const raw = cachedDecryptedRead(f, () => new SealedFile(() => f, `artifact:${type}`).read());
-  if (raw === null) return [];
-  const parsed = safeParseJson(raw);
-  return Array.isArray(parsed) ? (parsed as T[]) : [];
+  return itemsOf<T>(cachedDecryptedRead(f, () => new SealedFile(() => f, `artifact:${type}`).read())).items;
 }
 
 function writeCollection<T>(type: string, scope: ArtifactScope, items: T[]): void {
   const f = fileFor(type, scope);
   if (!f) return;
   fs.mkdirSync(path.dirname(f), { recursive: true }); // ensure artifacts/<type>/ exists before the sealed write
-  new SealedFile(() => f, `artifact:${type}`).write(JSON.stringify(items.slice(-MAX_PER_COLLECTION)));
+  const kept = items.slice(-MAX_PER_COLLECTION);
+  const body = scopeNameIsHashed(scope) ? ({ v: 1, scope, items: kept } satisfies ScopedEnvelope<T>) : kept;
+  new SealedFile(() => f, `artifact:${type}`).write(JSON.stringify(body));
 }
 
 /** Every item in a (type, scope) collection. */
@@ -213,10 +247,21 @@ export function deleteArtifact(type: string, scope: ArtifactScope, id: string): 
   return true;
 }
 
-/** Reconstruct a scope from a collection filename (the inverse of `scopeFileName`), or null if unrecognised.
- *  NOTE: `user`/`project` tokens are filename-safe, so a scope with special characters in its id is
- *  approximate — good enough to READ the collection back for a portfolio sweep, not to reconstruct the sub. */
+/** Shape check for a scope read back from disk (never trusted as typed). */
+function isArtifactScope(s: unknown): s is ArtifactScope {
+  if (!s || typeof s !== "object") return false;
+  const o = s as Record<string, unknown>;
+  if (o["kind"] === "org" || o["kind"] === "system") return true;
+  if (o["kind"] === "user") return typeof o["sub"] === "string";
+  if (o["kind"] === "programme") return typeof o["programmeId"] === "string";
+  return o["kind"] === "project" && typeof o["projectId"] === "string";
+}
+
+/** Reconstruct a scope from a PLAIN collection filename (the inverse of `scopeFileName` for an id made of
+ *  filename-safe characters), or null if unrecognised. A hashed name (`…~<hash>.json`) cannot be reversed:
+ *  its scope is read from the envelope inside the file instead (`listAllArtifactCollections`). */
 function scopeFromFileName(name: string): ArtifactScope | null {
+  if (name.includes("~")) return null;
   if (name === "org.json") return { kind: "org" };
   if (name === "system.json") return { kind: "system" };
   const user = name.match(/^user-(.+)\.json$/);
@@ -244,8 +289,16 @@ export function listAllArtifactCollections<T extends { id: string }>(type: strin
   const out: { scope: ArtifactScope; items: T[] }[] = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
-    const scope = scopeFromFileName(name);
-    if (!scope) continue;
+    let scope = scopeFromFileName(name);
+    if (!scope) {
+      // A hashed name: the scope is inside the file. Accept it only when it really names THIS file, so a
+      // file copied or renamed on disk cannot present itself as another scope's collection.
+      const f = underArtifacts(dir, safeToken(type), name);
+      if (!f) continue;
+      const stored = itemsOf<T>(cachedDecryptedRead(f, () => new SealedFile(() => f, `artifact:${type}`).read())).scope;
+      if (!stored || !isArtifactScope(stored) || scopeFileName(stored) !== name) continue;
+      scope = stored;
+    }
     const items = readCollection<T>(type, scope);
     if (items.length) out.push({ scope, items });
   }
