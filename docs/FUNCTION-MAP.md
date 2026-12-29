@@ -1004,6 +1004,7 @@ SCOPED ENCRYPTED-JSON ARTIFACT STORE — the canonical home for user-authored ar
 | `parseScopedId` | Parse a self-describing id back to its target + parts, or null when malformed. |
 | `scopeFromParsed` | The encrypted-JSON scope for a parsed non-sidecar id. |
 | `artifactStoreEnabled` | Whether the encrypted-JSON artifact store is available (an OMNI_CONFIG_DIR is configured). |
+| `artifactCollectionExists` | Whether a collection's file EXISTS on disk — regardless of whether it can be decrypted or parsed. |
 | `requireArtifactStore` | Route guard for endpoints that need the encrypted-JSON store: when it isn't configured on this deployment, write the standard `501` and return false; otherwise return true. |
 | `listArtifacts` | Every item in a (type, scope) collection. |
 | `getArtifact` | One item by id within a scope, or null. |
@@ -1079,7 +1080,7 @@ RUNTIME auth-mode gate — the one auth predicate that depends on live STORE sta
 
 | Function | What it does |
 | --- | --- |
-| `isDemoAuth` | Runtime gate: is the live process in demo auth mode? Starts from the pure env decision (shared with the boot self-check `isDemoAuthFrom`) AND additionally turns demo OFF once ≥1 active local user exists — so creating the first in-app admin in the setup wizard immediately stops "no IdP = everyone admin", without needing an env change. |
+| `isDemoAuth` | Runtime gate: is the live process in demo auth mode? Starts from the pure env decision (shared with the boot self-check `isDemoAuthFrom`) AND additionally turns demo OFF once an in-app user has EVER been created — so creating the first admin in the setup wizard immediately stops "no IdP = everyone admin", without needing an env change. |
 
 ### `artifacts/api-server/src/lib/automation.ts`
 
@@ -1560,6 +1561,16 @@ Config snapshot / backup-restore.
 | `buildSnapshot` | Capture the current settings as a portable, versioned config snapshot. |
 | `applySnapshot` | Validate a snapshot and produce a settings patch to apply. |
 
+### `artifacts/api-server/src/lib/config-store-guard.ts`
+
+The config store's three "apply a stored snapshot to the live settings" operations — rollback to a version, activate an environment, promote one environment onto the active one — under the same invariant as PATCH /settings: if the snapshot would REDUCE the security posture relative to what is live, the operation is held for a signed sign-off and runs only once the chain approves.
+
+| Function | What it does |
+| --- | --- |
+| `guardedRollback` | Roll back to a version (or the active environment's last known-good one), or hold it for sign-off. |
+| `guardedActivate` | Activate an environment, or hold it for sign-off. |
+| `guardedPromote` | Promote one environment onto another. |
+
 ### `artifacts/api-server/src/lib/config-store.ts`
 
 Configuration environments + versioned rollback.
@@ -1571,6 +1582,9 @@ Configuration environments + versioned rollback.
 | `exportConfig` | Securely export the config: re-encrypt the decrypted state under a one-time ephemeral key, then ROTATE the internal key and re-seal the on-disk store under the new version. |
 | `storeView` | The store summary for the UI: active env, env names, versions (newest first), the last known-good id, and whether it's disk-persisted. |
 | `storeViewShared` | The store summary with FLEET-wide version history when Redis-backed (else identical to {@link storeView}). |
+| `versionSnapshot` | The stored snapshot of one version, or null. |
+| `environmentSnapshot` | The stored snapshot of one environment, or null (also null for an invalid/reserved name). |
+| `activeEnvironment` | The active environment's name. |
 | `captureVersion` | Capture the current settings as a new version of the active environment. |
 | `createEnvironment` | Create a named environment, seeded by cloning the active env's current config. |
 | `activateEnvironment` | Switch the active environment and apply its config to the live settings. |
@@ -3130,7 +3144,8 @@ Gateway-side per-project authorization — the deployment-independent scope gate
 | `inScopeProjectIds` | The caller's in-scope project-id set (both raw and qualified id forms), resolved ONCE from the broker-visible project list + the programme registry — or `null` for all-scope (everything visible). |
 | `filterRowsByProjectScope` | Filter per-project settings rows to only those the caller's scope permits (all-scope ⇒ unchanged). |
 | `mergeRowsByProjectScope` | Scope-safe write-merge for a per-project settings collection. |
-| `assertTaskScope` | Whether a caller may see/mutate a single task. |
+| `ownerTokens` | Whether a caller may see/mutate a single task. |
+| `assertTaskScope` | — |
 
 ### `artifacts/api-server/src/lib/project-template.ts`
 
@@ -3381,7 +3396,7 @@ Recurring-task engine — the PURE next-occurrence computer.
 
 | Function | What it does |
 | --- | --- |
-| `nextOccurrence` | The next occurrence date (YYYY-MM-DD) for `rule` after the reference date `afterISO`, or null when the rule is empty / one-off / unparseable. |
+| `nextOccurrence` | — |
 | `isRecurring` | Whether a rule produces recurrences (i.e. is understood by {@link nextOccurrence}). |
 
 ### `artifacts/api-server/src/lib/redis-bus.ts`
@@ -3613,6 +3628,7 @@ The projectId a realtime room is scoped to, or null when the room has no project
 | Function | What it does |
 | --- | --- |
 | `projectIdOfRoom` | The projectId a realtime room is scoped to, or null when the room has no project boundary. |
+| `isWellFormedRoomId` | Is this a well-formed room id? A room of a structured kind must have its full shape: `issue:<projectId>:<issueId>` · `project:<projectId>` · `doc:<id>` · `board:<id>` with no empty segment. |
 | `guardRoomScope` | Enforce the caller's project scope on a room whose id encodes a projectId (IDOR guard); a room with no project boundary (`user`/`org`/`sidecar` content) is allowed through. |
 
 ### `artifacts/api-server/src/lib/rules-dispatcher.ts`
@@ -3916,6 +3932,8 @@ Authenticated encryption for the session cookie.
 | --- | --- |
 | `seal` | Encrypt + authenticate a string. |
 | `open` | Decrypt + verify. |
+| `sealFor` | Encrypt + authenticate `plaintext` for ONE named purpose. |
+| `openFor` | Open a value sealed with `sealFor(purpose, …)`. |
 
 ### `artifacts/api-server/src/lib/session-key.ts`
 
@@ -3991,7 +4009,10 @@ CI / contract-test escape hatch.
 
 | Function | What it does |
 | --- | --- |
+| `relaxAutoApplies` | Whether the CI/contract-test escape hatch applies (never in a production-like or local-user deployment). |
+| `holdForRelaxSignOff` | Hold ANY operation that would reduce the security posture behind the same sign-off a relaxing settings change needs: the chain bound to `settings.relax`, or the solo confirm+sign when none is bound. |
 | `applySettingsGuarded` | Apply a settings patch under the invariant. |
+| `applyRestoredSettings` | Apply a RESTORED settings patch (from a backup or snapshot) under the invariant, key by key: everything that does not reduce the security posture applies now; the keys that do are held together behind one signed sign-off, exactly as if an admin had submitted them to PATCH /settings. |
 
 ### `artifacts/api-server/src/lib/settings-presets.ts`
 
@@ -4350,7 +4371,8 @@ LOCAL USER DIRECTORY — the in-app roster of native (non-IdP) users, so a deplo
 | `getUser` | One user by id, or null. |
 | `getActiveUserByUserName` | One ACTIVE user by login handle (case-insensitive), or null — the login lookup. |
 | `localUsersActive` | Whether ≥1 active local user exists — the signal that turns the runtime demo gate off. |
-| `anyUserExists` | Whether ANY user (active or not) exists — used by the first-run "claim first admin" bootstrap gate. |
+| `anyUserExists` | Whether ANY user (active or not) exists. |
+| `localAuthEstablished` | Has this deployment EVER had an in-app user? True from the moment the roster file is first written, and it stays true whatever happens to the roster afterwards — every user deactivated or deleted, or the file unreadable (a lost or rotated at-rest key, a truncated file). |
 | `createUser` | Create a user. |
 | `updateUser` | Update a user's profile / groups / active flag. |
 | `deleteUser` | Delete a user AND their credential. |
@@ -4673,10 +4695,11 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 
 | Function | What it does |
 | --- | --- |
-| `sealFlowCookie` | Flow cookies (OIDC / OAuth2 / SAML step-up) carry short-lived SECRETS — the PKCE code_verifier, the OIDC nonce, the CSRF `state`, and the bound `sub`. |
-| `openFlowCookie` | Open a sealed flow cookie back to its payload (null if absent/tampered/garbage), tolerating a legacy plaintext cookie during rollout. |
+| `sealFlowCookie` | — |
+| `openFlowCookie` | Open a flow cookie sealed for `purpose` back to its payload (null if absent, tampered, garbage, sealed for another purpose, or a session token). |
 | `resolveBaseUrl` | Pure decision for the gateway's own public base URL, used to construct every security- sensitive link (magic-link verification, OAuth2/OIDC redirect URIs). |
 | `baseUrl` | The gateway's own public base URL for THIS request — see `resolveBaseUrl` for the hardening. |
+| `setSession` | Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`, `kver`) when absent and advancing the rotation sequence. |
 | `slideSession` | Slide the idle timeout forward on activity: re-stamp `seen` (throttled) so an active user stays signed in, and tidy up an expired/garbage session cookie. |
 | `getSession` | Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. |
 | `getRealSession` | The REAL signed-in session, ignoring any impersonation — used to authorise starting/stopping an impersonation against the genuine actor. |
