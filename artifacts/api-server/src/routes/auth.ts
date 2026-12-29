@@ -39,7 +39,7 @@ import { generateTotpSecret, otpauthUrl, generateRecoveryCodes, verifyTotpStep }
 import { totpStoreEnabled, totpStatus, getTotp, beginEnrolment, confirmEnrolment, recordStep, consumeRecovery, disableTotp, type TotpRecord } from "../lib/totp-store";
 import { getRoleMap, setRoleMap } from "../lib/rbac";
 import { effectiveSession } from "../lib/impersonation";
-import { seal, open } from "../lib/session-crypto";
+import { seal, open, sealFor, openFor } from "../lib/session-crypto";
 import { isSessionExpired, timeoutPolicy, sessionCookieMaxAgeMs } from "../lib/session-timeout";
 import { currentVersion, isActive, userSessionsRevokedAt, revokeUserSessions } from "../lib/key-registry";
 import { registerSession, issueSequence, checkSequence, noteSession, listUserSessions, revokeSession, revokeOtherSessions, isSessionRevoked, sessionPublicId } from "../lib/session-registry";
@@ -114,18 +114,25 @@ function cookieBase() {
 // Flow cookies (OIDC / OAuth2 / SAML step-up) carry short-lived SECRETS — the PKCE code_verifier, the OIDC
 // nonce, the CSRF `state`, and the bound `sub`. They are cookie-parser `signed` (tamper-proof), but the payload
 // must ALSO be SEALED (AES-256-GCM) so those secrets are never stored in CLEAR TEXT in the browser (CWE-312).
-// This mirrors the session cookie: seal on write, open on read, with a plaintext fallback so a flow begun just
-// before this rolled out still completes within its 10-minute TTL.
-export function sealFlowCookie(payload: unknown): string {
-  return seal(JSON.stringify(payload));
+//
+// Each flow cookie is sealed under ITS OWN key (`sealFor(purpose)`), never the session key. cookie-parser's
+// signature does not bind the cookie name, so before this a flow cookie the server had just signed could be
+// sent back as `omni_session` and was read as a session (audit AUTHN-1: anonymous → signed in). With a
+// separate key per purpose it cannot be opened as a session, nor one flow as another. There is no plaintext
+// fallback: a value that is not sealed for this exact purpose is "no flow".
+export type FlowPurpose = "oidc-flow" | "oauth2-flow" | "stepup-flow";
+export function sealFlowCookie(purpose: FlowPurpose, payload: unknown): string {
+  return sealFor(purpose, JSON.stringify(payload));
 }
-/** Open a sealed flow cookie back to its payload (null if absent/tampered/garbage), tolerating a legacy
- *  plaintext cookie during rollout. The parse is trusted: cookie-parser HMAC-verifies the value before we
- *  see it, and `open()` AES-decrypts a sealed payload. */
-export function openFlowCookie<T>(raw: unknown): T | null {
-  if (typeof raw !== "string" || !raw) return null;
-  const json = open(raw) ?? raw; // sealed → plaintext; a legacy plaintext cookie (pre-seal, within TTL) passes through
-  try { return JSON.parse(json) as T; } catch { return null; }
+/** Open a flow cookie sealed for `purpose` back to its payload (null if absent, tampered, garbage, sealed
+ *  for another purpose, or a session token). */
+export function openFlowCookie<T>(purpose: FlowPurpose, raw: unknown): T | null {
+  const json = openFor(purpose, raw);
+  if (json === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as T) : null;
+  } catch { return null; }
 }
 
 /** Thrown by `resolveBaseUrl` when a production-like deployment has no `PUBLIC_URL` — building
@@ -195,13 +202,26 @@ export function baseUrl(req: Request): string {
   });
 }
 
+/** True for a value that can be a session: a plain object carrying a non-empty string `sub`. */
+function isSessionShaped(v: unknown): v is Session {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const sub = (v as { sub?: unknown }).sub;
+  return typeof sub === "string" && sub.length > 0;
+}
+
 function readSession(req: Request): Session | null {
   const raw = req.signedCookies?.[SESSION_COOKIE];
   if (!raw) return null;
   try {
     // Prefer the sealed (encrypted) payload; fall back to legacy plaintext JSON
     // so existing sessions survive the upgrade (they re-seal on the next write).
-    const session = JSON.parse(open(raw) ?? raw) as Session;
+    const parsed: unknown = JSON.parse(open(raw) ?? raw);
+    // A session is an object that NAMES A PRINCIPAL. Anything else the server ever signed into a cookie
+    // (a login-flow cookie, a step-up binding) is not a session, whatever cookie name it arrives under —
+    // those are sealed under their own keys and no longer open here at all, and this refuses the shape
+    // independently (audit AUTHN-1). Every login path sets `sub`; nothing below is meaningful without it.
+    if (!isSessionShaped(parsed)) return null;
+    const session = parsed;
     // Idle / absolute timeout: an expired session reads as "no session" everywhere,
     // so every protected route rejects it (limits unattended-session risk).
     if (isSessionExpired(session, Date.now())) return null;
@@ -422,7 +442,7 @@ router.get("/auth/login", async (req, res) => {
     const redirectUri = `${baseUrl(req)}/api/auth/callback`;
 
     // The flow cookie carries the provider id so the callback verifies against the SAME provider.
-    res.cookie(FLOW_COOKIE, sealFlowCookie({ state, verifier, nonce, returnTo, provider: provider.id }), {
+    res.cookie(FLOW_COOKIE, sealFlowCookie("oidc-flow", { state, verifier, nonce, returnTo, provider: provider.id }), {
       ...cookieBase(),
       httpOnly: true, secure: requireTls(), // explicit (cookieBase sets them too) so static analysis sees them
       maxAge: FLOW_COOKIE_TTL_MS,
@@ -449,7 +469,7 @@ router.get("/auth/callback", async (req, res) => {
     returnTo: string;
     stepup?: boolean;
     provider?: string;
-  }>(req.signedCookies?.[FLOW_COOKIE]);
+  }>("oidc-flow", req.signedCookies?.[FLOW_COOKIE]);
   res.clearCookie(FLOW_COOKIE, cookieBase());
 
   if (!flow) {
@@ -603,7 +623,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
   if (!oauth2Config) { res.status(404).send("OAuth2 sign-in is not configured."); return; }
   const returnTo = safeLocalPath(req.query["returnTo"]);
   const { state, verifier } = newOAuth2Flow();
-  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie({ state, verifier, returnTo }), {
+  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("oauth2-flow", { state, verifier, returnTo }), {
     ...cookieBase(),
     httpOnly: true, secure: requireTls(), // explicit (cookieBase sets them too) so static analysis sees them
     maxAge: FLOW_COOKIE_TTL_MS,
@@ -618,7 +638,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
 router.get("/auth/oauth2/callback", async (req, res) => {
   if (!oauth2Config) { res.redirect("/"); return; }
 
-  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>(req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
+  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>("oauth2-flow", req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
   res.clearCookie(OAUTH2_FLOW_COOKIE, cookieBase());
   if (!flow) { res.status(400).send("Login session expired. Please try again."); return; }
 
@@ -894,11 +914,11 @@ function stepUpMethodFor(session: Session): StepUpMethod {
 
 interface StepUpFlow { sub: string; returnTo: string }
 function setStepUpFlow(res: Response, flow: StepUpFlow): void {
-  res.cookie(STEPUP_COOKIE, sealFlowCookie(flow), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+  res.cookie(STEPUP_COOKIE, sealFlowCookie("stepup-flow", flow), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
 }
 /** The step-up flow binding, when present + well-formed. */
 function readStepUpFlow(req: Request): StepUpFlow | null {
-  const d = openFlowCookie<StepUpFlow>(req.signedCookies?.[STEPUP_COOKIE]);
+  const d = openFlowCookie<StepUpFlow>("stepup-flow", req.signedCookies?.[STEPUP_COOKIE]);
   return d && typeof d.sub === "string" && typeof d.returnTo === "string" ? d : null;
 }
 
@@ -968,7 +988,7 @@ router.get("/auth/step-up", async (req, res) => {
   // OAuth2: prompt=login re-challenge; the callback stamps step-up only when the SAME sub returns.
   if (method === "oauth2" && oauth2Config) {
     const { state, verifier } = newOAuth2Flow();
-    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie({ state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("oauth2-flow", { state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
     const redirectUri = `${baseUrl(req)}/api/auth/oauth2/callback`;
     res.redirect(await buildAuthUrl({ config: oauth2Config, redirectUri, state, codeVerifier: verifier, reauth: true }));
     return;
@@ -992,7 +1012,7 @@ router.get("/auth/step-up", async (req, res) => {
     const verifier = randomToken(48);
     const nonce = randomToken();
     const redirectUri = `${baseUrl(req)}/api/auth/callback`;
-    res.cookie(FLOW_COOKIE, sealFlowCookie({ state, verifier, nonce, returnTo, stepup: true, provider: provider.id }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+    res.cookie(FLOW_COOKIE, sealFlowCookie("oidc-flow", { state, verifier, nonce, returnTo, stepup: true, provider: provider.id }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
     res.redirect(await buildOidcAuthUrl({ config, provider, redirectUri, state, nonce, verifier, prompt: "login" }));
   } catch (err) {
     req.log.error({ err }, "step-up initiation failed");
