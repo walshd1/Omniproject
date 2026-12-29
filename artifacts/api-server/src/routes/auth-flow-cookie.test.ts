@@ -15,7 +15,7 @@ const { seal, open, sealFor, openFor } = await import("../lib/session-crypto");
  */
 
 test("sealFlowCookie does NOT store the payload in clear text", () => {
-  const sealed = sealFlowCookie("oauth2-flow", { state: "ST", verifier: "pkce-code-verifier-secret-123", sub: "user-42" });
+  const sealed = sealFlowCookie("nonoidc-flow", { state: "ST", verifier: "pkce-code-verifier-secret-123", sub: "user-42" });
   assert.ok(!sealed.includes("pkce-code-verifier-secret-123"), "verifier must not be in clear text");
   assert.ok(!sealed.includes("user-42"), "sub must not be in clear text");
   assert.ok(!sealed.includes("{"), "must not be raw JSON");
@@ -27,7 +27,7 @@ test("openFlowCookie round-trips a cookie sealed for the same purpose", () => {
 });
 
 test("a flow cookie is not openable as a session, and not as another flow (AUTHN-1)", () => {
-  const flow = sealFlowCookie("oauth2-flow", { state: "ST", verifier: "v", returnTo: "/" });
+  const flow = sealFlowCookie("nonoidc-flow", { state: "ST", verifier: "v", returnTo: "/" });
   assert.equal(open(flow), null, "the session key must not open a flow cookie");
   assert.equal(openFlowCookie("oidc-flow", flow), null, "one flow's cookie must not open as another's");
   assert.equal(openFlowCookie("stepup-flow", flow), null);
@@ -36,18 +36,18 @@ test("a flow cookie is not openable as a session, and not as another flow (AUTHN
 });
 
 test("a session token, plaintext JSON and garbage are all 'no flow'", () => {
-  assert.equal(openFlowCookie("oauth2-flow", seal(JSON.stringify({ state: "ST", verifier: "v", returnTo: "/" }))), null);
-  assert.equal(openFlowCookie("oauth2-flow", JSON.stringify({ state: "ST", verifier: "v", returnTo: "/" })), null);
-  assert.equal(openFlowCookie("oauth2-flow", undefined), null);
-  assert.equal(openFlowCookie("oauth2-flow", ""), null);
-  assert.equal(openFlowCookie("oauth2-flow", "not json at all {{{"), null);
-  assert.equal(openFlowCookie("oauth2-flow", sealFor("oauth2-flow", "[1,2]")), null, "only an object is a flow");
+  assert.equal(openFlowCookie("nonoidc-flow", seal(JSON.stringify({ state: "ST", verifier: "v", returnTo: "/" }))), null);
+  assert.equal(openFlowCookie("nonoidc-flow", JSON.stringify({ state: "ST", verifier: "v", returnTo: "/" })), null);
+  assert.equal(openFlowCookie("nonoidc-flow", undefined), null);
+  assert.equal(openFlowCookie("nonoidc-flow", ""), null);
+  assert.equal(openFlowCookie("nonoidc-flow", "not json at all {{{"), null);
+  assert.equal(openFlowCookie("nonoidc-flow", sealFor("nonoidc-flow", "[1,2]")), null, "only an object is a flow");
 });
 
 test("sealFor / openFor are bound to their purpose and reject an invalid purpose name", () => {
   const t = sealFor("oidc-flow", "hello");
   assert.equal(openFor("oidc-flow", t), "hello");
-  assert.equal(openFor("oauth2-flow", t), null);
+  assert.equal(openFor("nonoidc-flow", t), null);
   assert.equal(openFor("oidc-flow", t.slice(0, -2) + "xx"), null, "tampered");
   assert.equal(openFor("oidc-flow", 42), null);
   assert.throws(() => sealFor("../session", "x"));

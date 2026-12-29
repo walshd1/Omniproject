@@ -118,7 +118,7 @@ async function main(): Promise<number> {
   const { ReferenceBroker, probeVerifiableActions } = (await import(gatewayModule)) as GatewayModule;
   const settingsModule = "../../artifacts/api-server/src/lib/settings";
   const { updateSettings } = (await import(settingsModule)) as { updateSettings(patch: { brokerUrl: string }): unknown };
-  const { sealPayload, openReply } = await import("../../artifacts/api-server/src/lib/broker-psk");
+  const { sealPayload, sealReply, openReply } = await import("../../artifacts/api-server/src/lib/broker-psk");
   const { signBrokerRequest } = await import("../../artifacts/api-server/src/lib/broker-hmac");
   updateSettings({ brokerUrl: N8N_URL });
   const gateway = new ReferenceBroker();
@@ -156,7 +156,8 @@ async function main(): Promise<number> {
       req.on("data", (c) => { raw += c; });
       req.on("end", () => {
         captured = { body: raw, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) };
-        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ success: true, data: [] }));
+        // The gateway refuses a reply that is not sealed under the reply key, so the tap answers as a broker would.
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 2, enc: sealReply(JSON.stringify({ success: true, data: [] })) }));
       });
     });
     await new Promise<void>((r) => tap.listen(0, "127.0.0.1", () => r()));
@@ -255,7 +256,7 @@ async function main(): Promise<number> {
     const req = sealedSigned(envelope("list_projects"));
     const r = await post(req.body, req.headers);
     const enc = typeof r.json?.["enc"] === "string" ? (r.json["enc"] as string) : "";
-    check("the reply on the wire is sealed (no data in the clear)", r.status === 200 && enc.startsWith("p2.") && !("data" in (r.json ?? {})) && !r.text.includes("Programme One"),
+    check("the reply on the wire is sealed (no data in the clear)", r.status === 200 && enc.startsWith("r2.") && !("data" in (r.json ?? {})) && !r.text.includes("Programme One"),
       `got ${r.status} ${brief(r.text)}`);
     const opened = enc ? openReply(enc) : null;
     const reply = opened ? (JSON.parse(opened) as Json) : null;

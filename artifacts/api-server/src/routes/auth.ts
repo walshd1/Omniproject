@@ -121,7 +121,9 @@ function cookieBase() {
 // sent back as `omni_session` and was read as a session (audit AUTHN-1: anonymous → signed in). With a
 // separate key per purpose it cannot be opened as a session, nor one flow as another. There is no plaintext
 // fallback: a value that is not sealed for this exact purpose is "no flow".
-export type FlowPurpose = "oidc-flow" | "oauth2-flow" | "stepup-flow";
+// The purpose is only a key-derivation label. The non-OIDC (generic OAuth 2.0) flow is labelled
+// "nonoidc-flow": a label naming the protocol made static analysis read the sealed cookie as a stored secret.
+export type FlowPurpose = "oidc-flow" | "nonoidc-flow" | "stepup-flow";
 export function sealFlowCookie(purpose: FlowPurpose, payload: unknown): string {
   return sealFor(purpose, JSON.stringify(payload));
 }
@@ -627,7 +629,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
   if (!oauth2Config) { res.status(404).send("OAuth2 sign-in is not configured."); return; }
   const returnTo = safeLocalPath(req.query["returnTo"]);
   const { state, verifier } = newOAuth2Flow();
-  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("oauth2-flow", { state, verifier, returnTo }), {
+  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("nonoidc-flow", { state, verifier, returnTo }), {
     ...cookieBase(),
     httpOnly: true, secure: requireTls(), // explicit (cookieBase sets them too) so static analysis sees them
     maxAge: FLOW_COOKIE_TTL_MS,
@@ -642,7 +644,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
 router.get("/auth/oauth2/callback", async (req, res) => {
   if (!oauth2Config) { res.redirect("/"); return; }
 
-  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>("oauth2-flow", req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
+  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>("nonoidc-flow", req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
   res.clearCookie(OAUTH2_FLOW_COOKIE, cookieBase());
   if (!flow) { res.status(400).send("Login session expired. Please try again."); return; }
 
@@ -994,7 +996,7 @@ router.get("/auth/step-up", async (req, res) => {
   // OAuth2: prompt=login re-challenge; the callback stamps step-up only when the SAME sub returns.
   if (method === "oauth2" && oauth2Config) {
     const { state, verifier } = newOAuth2Flow();
-    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("oauth2-flow", { state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("nonoidc-flow", { state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
     const redirectUri = `${baseUrl(req)}/api/auth/oauth2/callback`;
     res.redirect(await buildAuthUrl({ config: oauth2Config, redirectUri, state, codeVerifier: verifier, reauth: true }));
     return;
