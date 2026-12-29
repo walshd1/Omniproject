@@ -3144,8 +3144,8 @@ Gateway-side per-project authorization — the deployment-independent scope gate
 | `inScopeProjectIds` | The caller's in-scope project-id set (both raw and qualified id forms), resolved ONCE from the broker-visible project list + the programme registry — or `null` for all-scope (everything visible). |
 | `filterRowsByProjectScope` | Filter per-project settings rows to only those the caller's scope permits (all-scope ⇒ unchanged). |
 | `mergeRowsByProjectScope` | Scope-safe write-merge for a per-project settings collection. |
-| `ownerTokens` | Whether a caller may see/mutate a single task. |
-| `assertTaskScope` | — |
+| `ownerTokens` | The identity tokens a personal (project-less) task's assignee/collaborator is matched against: the session's `sub` and `email`, which the identity provider vouches for. |
+| `assertTaskScope` | Whether a caller may see/mutate a single task. |
 
 ### `artifacts/api-server/src/lib/project-template.ts`
 

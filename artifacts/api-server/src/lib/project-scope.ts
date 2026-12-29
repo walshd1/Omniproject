@@ -145,13 +145,6 @@ export async function mergeRowsByProjectScope<T>(
 }
 
 /**
- * Whether a caller may see/mutate a single task. A PROJECT-linked task follows {@link assertProjectScope}
- * (a manager may act on tasks in projects they can see). A PERSONAL task (no projectId) is private to its
- * owner — only the assignee or a collaborator, matched against the caller's identity tokens (`whoami` =
- * `ownerTokens(session)`: sub/email). all-scope (PMO/admin) sees everything. Pass the identity in so this lib helper stays
- * decoupled from the session/route layer.
- */
-/**
  * The identity tokens a personal (project-less) task's assignee/collaborator is matched against: the
  * session's `sub` and `email`, which the identity provider vouches for. The DISPLAY NAME is deliberately
  * not one of them — it is not unique and, at most IdPs, the user sets it, so two people called "Sam Lee"
@@ -164,6 +157,13 @@ export function ownerTokens(session: { sub?: string | undefined; email?: string 
   return [session?.sub, session?.email, byName ? session?.name : undefined].filter((x): x is string => typeof x === "string" && !!x);
 }
 
+/**
+ * Whether a caller may see/mutate a single task. A PROJECT-linked task follows {@link assertProjectScope}
+ * (a manager may act on tasks in projects they can see). A PERSONAL task (no projectId) is private to its
+ * owner — only the assignee or a collaborator, matched against the caller's identity tokens (`whoami` =
+ * `ownerTokens(session)`: sub/email). all-scope (PMO/admin) sees everything. Pass the identity in so this lib helper stays
+ * decoupled from the session/route layer.
+ */
 export async function assertTaskScope(req: Request, task: ScopableTask, whoami: readonly string[]): Promise<boolean> {
   if (scopeForReq(req).level === "all") return true;
   if (task.projectId) return (await assertProjectScope(req, task.projectId)).ok;
