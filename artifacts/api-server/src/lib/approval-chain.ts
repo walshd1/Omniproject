@@ -20,6 +20,12 @@ export interface Stage {
   approvers: ApproverRef[];
   /** True when only a human may satisfy this stage (an AI decision can never complete it). Default false. */
   humanOnly?: boolean;
+  /** Set by a REDIRECT, never authored: the roles the stage required BEFORE it was reassigned. Whoever the
+   *  stage now names must still hold one of them, so a redirect can move a sign-off to another person but
+   *  can never hand it to someone with less authority than the chain's author required. */
+  authorityFloor?: string[];
+  /** Set by a REDIRECT: who reassigned the stage. They can never satisfy it themselves. */
+  redirectedBy?: string;
 }
 
 /** What a rejection does — configurable per chain (design §3). */
@@ -87,6 +93,9 @@ export function startChain(def: ChainDef, proposalId: string, proposedBy: string
 
 /** Is `actor` eligible to satisfy `stage`? Matches a named user, or a role the actor holds. */
 export function isEligible(stage: Stage, actor: Actor): boolean {
+  // A redirected stage keeps the authority it was authored with, and is closed to whoever redirected it.
+  if (stage.redirectedBy !== undefined && stage.redirectedBy === actor.sub) return false;
+  if (stage.authorityFloor && !stage.authorityFloor.some((r) => actor.roles.includes(r))) return false;
   return stage.approvers.some((a) =>
     a.kind === "user" ? a.sub === actor.sub : actor.roles.includes(a.role),
   );
@@ -129,12 +138,34 @@ export function applyDecision(def: ChainDef, state: ChainState, d: Decision, act
 
 /**
  * PMO escape hatch — REDIRECT: reassign the current stage to a different approver set, without deciding it.
- * A human-only PMO act (authority checked by the caller). Recorded as a redirect entry for audit.
+ * A human-only PMO act (authority + a fresh step-up are checked by the caller).
+ *
+ * A redirect moves a sign-off to someone else who could have given it; it must never be a way to choose a
+ * weaker or friendlier signer (security audit AUTHZ-1 — it used to accept any account, so one PMO could hand
+ * each stage of a two-admin chain to accounts they controlled). Enforced here, for every chain:
+ *  - it can never name the redirector or the proposer, and the redirector can never satisfy the stage, even
+ *    through a role;
+ *  - it never shrinks the approver set;
+ *  - the stage keeps the authority it was authored with (`authorityFloor`): when the original approvers were
+ *    roles, whoever is named now must still hold one of them. A first redirect records the floor; later
+ *    redirects inherit it, so it cannot be redirected away in two steps.
  */
-export function redirectStage(def: ChainDef, state: ChainState, newApprovers: ApproverRef[]): { def: ChainDef; state: ChainState } {
+export function redirectStage(def: ChainDef, state: ChainState, newApprovers: ApproverRef[], redirectedBy: string): { def: ChainDef; state: ChainState } {
   if (state.status !== "pending") throw new ApprovalChainError(`chain is already ${state.status}`);
   if (newApprovers.length === 0) throw new ApprovalChainError("redirect needs at least one approver");
-  const stages = def.stages.map((s, i) => (i === state.currentStage ? { ...s, approvers: newApprovers } : s));
+  const current = def.stages[state.currentStage];
+  if (!current) throw new ApprovalChainError("chain has no current stage");
+  if (newApprovers.length < current.approvers.length) throw new ApprovalChainError("a redirect cannot reduce the number of approvers on a stage");
+  for (const a of newApprovers) {
+    if (a.kind !== "user") continue;
+    if (a.sub === redirectedBy) throw new ApprovalChainError("a redirect cannot name the person making it");
+    if (a.sub === state.proposedBy) throw new ApprovalChainError("a redirect cannot name the proposer");
+  }
+  const originalRoles = current.approvers.flatMap((a) => (a.kind === "role" ? [a.role] : []));
+  const authorityFloor = current.authorityFloor ?? (originalRoles.length === current.approvers.length ? originalRoles : undefined);
+  const stages = def.stages.map((s, i) =>
+    i === state.currentStage ? { ...s, approvers: newApprovers, redirectedBy, ...(authorityFloor ? { authorityFloor } : {}) } : s,
+  );
   return { def: { ...def, stages }, state };
 }
 

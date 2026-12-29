@@ -3,7 +3,7 @@ import { getSession } from "./auth";
 import { hasRole, requireRole, ROLES } from "../lib/rbac";
 import { credentialsFor, revokeCredentials, revokeAllCredentials, AssertionError } from "../lib/passkey";
 import { beginRegistration, finishRegistration, attestationRequired } from "../lib/webauthn-registration";
-import { enrolmentReauthDenial } from "../lib/step-up";
+import { enrolmentReauthDenial, requireStepUp } from "../lib/step-up";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   inboxFor, challengeForStage, submitDecision, redirectProposal, bypassProposal,
@@ -211,13 +211,18 @@ export const decisionCommand: CommandDescriptor<{ actor: Actor; signed: SignedDe
 mountCommand(router, decisionCommand);
 
 // ── PMO escape hatches (pmo+ only) ───────────────────────────────────────────
-// POST /approvals/:id/redirect — reassign the current stage's approvers. LANE 2 (action base).
-export const redirectCommand: CommandDescriptor<ApproverRef[]> = {
+// POST /approvals/:id/redirect — reassign the current stage's approvers. LANE 2 (action base). Needs a fresh
+// step-up as well as PMO: reassigning who signs is as sensitive as signing, and a held session must not be
+// able to do it (security audit AUTHZ-1). The limits on WHO a stage can go to live in `redirectStage`.
+export const redirectCommand: CommandDescriptor<{ approvers: ApproverRef[]; by: string }> = {
   name: "approval.redirect",
   method: "post",
   path: "/approvals/:id/redirect",
   role: "pmo",
+  gates: [requireStepUp],
   parse: (req, res) => {
+    const actor = actorFor(req);
+    if (!actor) { res.status(401).json({ error: "authentication required" }); return null; }
     const approvers = (req.body as Record<string, unknown>)?.["approvers"];
     if (!Array.isArray(approvers) || approvers.length === 0) { res.status(400).json({ error: "approvers[] is required" }); return null; }
     const parsed: ApproverRef[] = [];
@@ -227,11 +232,11 @@ export const redirectCommand: CommandDescriptor<ApproverRef[]> = {
       else if (o["kind"] === "user" && str(o["sub"], 256)) parsed.push({ kind: "user", sub: String(o["sub"]) });
       else { res.status(400).json({ error: "each approver is {kind:'role',role} or {kind:'user',sub}" }); return null; }
     }
-    return parsed;
+    return { approvers: parsed, by: actor.sub };
   },
-  run: async (req, _res, parsed) => { await redirectProposal(String(req.params["id"]), parsed); return { ok: true }; },
+  run: async (req, _res, { approvers, by }) => { await redirectProposal(String(req.params["id"]), approvers, by); return { ok: true }; },
   audit: "approval.redirect",
-  auditMeta: (req) => ({ proposalId: req.params["id"] }),
+  auditMeta: (req, { approvers }) => ({ proposalId: req.params["id"], approvers: approvers.map((a) => (a.kind === "user" ? `user:${a.sub}` : `role:${a.role}`)) }),
   onError: (res, err, req, action) => fail(res, err, req, action),
 };
 mountCommand(router, redirectCommand);

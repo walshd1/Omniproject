@@ -205,11 +205,12 @@ async function runExecutor(action: string, params: unknown): Promise<boolean> {
   return true;
 }
 
-/** PMO REDIRECT — reassign the current stage's approvers. Authority (PMO) is checked by the caller. */
-export async function redirectProposal(proposalId: string, newApprovers: ApproverRef[]): Promise<void> {
+/** PMO REDIRECT — reassign the current stage's approvers. Authority (PMO + a fresh step-up) is checked by the
+ *  caller; what a redirect may and may not do is enforced by `redirectStage`. */
+export async function redirectProposal(proposalId: string, newApprovers: ApproverRef[], redirectedBy: string): Promise<void> {
   const p = await loadProposal(proposalId);
   if (!p) throw new ApprovalServiceError("unknown proposal");
-  const { def } = redirectStage(p.def, p.state, newApprovers);
+  const { def } = redirectStage(p.def, p.state, newApprovers, redirectedBy);
   await saveProposal(proposalId, { ...p, def });
 }
 

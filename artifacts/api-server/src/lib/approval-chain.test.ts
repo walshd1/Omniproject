@@ -126,14 +126,58 @@ test("without requireDistinctApprovers, the same eligible person MAY satisfy con
   assert.equal(s.status, "approved"); // default behaviour unchanged
 });
 
-test("PMO redirect reassigns the current stage's approvers", () => {
+test("PMO redirect reassigns the current stage's approvers — to someone who still holds the stage's authority", () => {
   const d = def();
   const s = startChain(d, "p1", "maker");
-  const r = redirectStage(d, s, [{ kind: "user", sub: "stand-in" }]);
+  const r = redirectStage(d, s, [{ kind: "user", sub: "stand-in" }], "pmo-boss");
   assert.deepEqual(r.def.stages[0]!.approvers, [{ kind: "user", sub: "stand-in" }]);
-  // the redirected approver can now satisfy the stage; the original role holder no longer can
-  assert.equal(isEligible(r.def.stages[0]!, human("stand-in", [])), true);
+  // the named stand-in can satisfy the stage because they hold the role it was authored with…
+  assert.equal(isEligible(r.def.stages[0]!, human("stand-in", ["pm"])), true);
+  // …another role holder who was not named no longer can…
   assert.equal(isEligible(r.def.stages[0]!, human("alice", ["pm"])), false);
+  // …and naming someone WITHOUT that role does not make them eligible (audit AUTHZ-1).
+  assert.equal(isEligible(r.def.stages[0]!, human("stand-in", [])), false);
+  assert.throws(() => applyDecision(r.def, r.state, dec("s1", "stand-in", "approve"), human("stand-in", ["viewer"])), ApprovalChainError);
+});
+
+test("a redirect can never name the redirector or the proposer, and the redirector can never sign the stage", () => {
+  const d = def();
+  const s = startChain(d, "p1", "maker");
+  assert.throws(() => redirectStage(d, s, [{ kind: "user", sub: "pmo-boss" }], "pmo-boss"), /person making it/);
+  assert.throws(() => redirectStage(d, s, [{ kind: "user", sub: "maker" }], "pmo-boss"), /proposer/);
+  // Naming a ROLE the redirector holds does not let them in through the side door.
+  const r = redirectStage(d, s, [{ kind: "role", role: "pmo" }], "pmo-boss");
+  assert.equal(isEligible(r.def.stages[0]!, human("pmo-boss", ["pmo", "pm"])), false);
+  assert.equal(isEligible(r.def.stages[0]!, human("other-pmo", ["pmo", "pm"])), true);
+});
+
+test("a redirect never shrinks the approver set, and the authority floor survives a second redirect", () => {
+  const d = def({ stages: [{ id: "s1", approvers: [{ kind: "role", role: "admin" }, { kind: "role", role: "pmo" }] }] });
+  const s = startChain(d, "p1", "maker");
+  assert.throws(() => redirectStage(d, s, [{ kind: "user", sub: "x" }], "boss"), /reduce the number/);
+  const once = redirectStage(d, s, [{ kind: "user", sub: "x" }, { kind: "user", sub: "y" }], "boss");
+  assert.deepEqual(once.def.stages[0]!.authorityFloor, ["admin", "pmo"]);
+  // A second redirect (by anyone) starts from user refs, but the floor recorded by the first still applies.
+  const twice = redirectStage(once.def, once.state, [{ kind: "user", sub: "z" }, { kind: "user", sub: "w" }], "boss-2");
+  assert.deepEqual(twice.def.stages[0]!.authorityFloor, ["admin", "pmo"]);
+  assert.equal(isEligible(twice.def.stages[0]!, human("z", [])), false);
+  assert.equal(isEligible(twice.def.stages[0]!, human("z", ["pmo"])), true);
+});
+
+test("redirecting both stages of a two-distinct-admins chain cannot route it to non-admins (AUTHZ-1)", () => {
+  const d = def({ requireDistinctApprovers: true, stages: [
+    { id: "a", approvers: [{ kind: "role", role: "admin" }], humanOnly: true },
+    { id: "b", approvers: [{ kind: "role", role: "admin" }], humanOnly: true },
+  ] });
+  const s = startChain(d, "p1", "attacker");
+  const r = redirectStage(d, s, [{ kind: "user", sub: "mallory" }], "attacker");
+  assert.throws(() => applyDecision(r.def, r.state, dec("a", "mallory", "approve"), human("mallory", [])), ApprovalChainError);
+  // An admin the redirect did NOT name cannot sign either…
+  assert.throws(() => applyDecision(r.def, r.state, dec("a", "carol", "approve"), human("carol", ["admin"])), ApprovalChainError);
+  // …while a real admin it DOES name can — the escape hatch still works as intended.
+  const ok = redirectStage(d, s, [{ kind: "user", sub: "carol" }], "attacker");
+  const next = applyDecision(ok.def, ok.state, dec("a", "carol", "approve"), human("carol", ["admin"]));
+  assert.equal(next.currentStage, 1);
 });
 
 test("PMO bypass forces approved and records the bypassing decision", () => {
