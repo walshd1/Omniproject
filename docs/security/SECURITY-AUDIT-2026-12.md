@@ -12,13 +12,15 @@ proofs of concept are local scripts that assert the flaw against this code.
 
 ## Headline
 
-**1 Critical, 10 High, 16 Medium, about 20 Low.** The Critical and all ten Highs are fixed in this change. Several are gaps in the November fixes
+**1 Critical, 10 High, 16 Medium, 16 Low.** The Critical, all ten Highs and every Medium are fixed in
+this change, and so is every Low except the parts listed under "Still open". Several are gaps in the November fixes
 (RESTORE-1, H1, WEBHOOK-1, TRUST_PROXY), and one (BRK-6) is a defect in the n8n gate that the
 November follow-up shipped and reported as verified. The statement in the 0.10.0 changelog draft that
 every audit finding was closed did not survive this round.
 
-Status key: **FIXED** (patch + regression test in this change) · **OPEN** (not yet fixed) ·
-**DECISION** (the fix is a product or compatibility choice for the maintainer).
+Status key: **FIXED** (patch + regression test in this change) · **PARTLY FIXED** (the exploitable part is
+closed; the remainder is under "Still open") · **OPT-IN** (the control ships but is off until configured) ·
+**ACCEPTED** (left as is, with the reason recorded).
 
 ## What this change fixes
 
@@ -45,18 +47,62 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 | F4 | Personal-task ownership matches `sub` and `email`, not the display name. | `__tests__/task-owner-identity.test.ts` |
 | AUTHN-4 (part) | Rate-limit keys reduce an IPv6 client to its /64. | `__tests__/login-throttle-ipv6.test.ts` |
 | F6 | The two remaining quadratic patterns are gone. | `lib/recurrence.test.ts` |
+| BRK-6 | The n8n gate remembers a nonce until the request it belongs to stops being fresh (`ts + 5 min`), and when its bounded memory drops entries it raises a floor below which requests are refused. All ten workflows regenerated. | `broker/n8n-gateway-auth.test.ts`, `lib/broker-hmac.test.ts` |
+| AUTHN-4 (rest) | Failed sign-ins and factor checks are also counted per account (`AUTH_ACCOUNT_FAIL_MAX`, default 10 in 15 minutes), whatever address they come from. | `__tests__/account-throttle.test.ts` |
+| AUTHN-6 | Event streams end when their session ends (logout, revoke, expiry, deprovision), and a stream's keep-alive no longer reads as a forked session. | `routes/notifications-stream.test.ts` |
+| F3 | A stream whose client is not reading is dropped once `SSE_MAX_BUFFER_BYTES` (1 MiB) is queued for it. | `lib/sse.test.ts` |
+| PROXY-2 | `X-Forwarded-For` entries carrying a port (Azure Application Gateway) are normalised; the GKE overlay sets `TRUST_PROXY=2`. | `lib/trust-proxy.test.ts` |
+| STANDALONE-1 | The Docker socket proxy sits on its own internal network with Traefik only; the Ollama route requires the dashboard login. | `guard-compose` |
+| REL-1 | The release workflow refuses anything but a version tag whose commit is on `main`. | (workflow; exercised on the next tag) |
+| SLIM-1 | The slim profile publishes on `127.0.0.1` unless `OMNI_BIND_ADDR` says otherwise. | `guard-compose` |
+| AUTHN-7 | `MAGIC_LINK_ALLOWED` restricts magic-link sign-in to listed domains or addresses; the startup check warns when it is unset. | `__tests__/magic-link-allowlist.test.ts`, `lib/magic-link.test.ts` |
+| SECRET-2 | A known placeholder `SESSION_SECRET` is refused when local accounts exist; the startup check warns below 32 characters. | `lib/session-secret-local-users.test.ts`, `lib/security-check.test.ts` |
+| AUTHN-11 | A sign-in POST that announces a foreign Origin is refused. | `lib/csrf.test.ts` |
+| AUTHN-12 | Only a successful sign-in is recorded as the account's location. | `lib/impossible-travel.test.ts` (ordering pinned on the handler source) |
+| BRK-7 | An OmniProject API token is not forwarded to the broker as the caller's credential. | `lib/api-token.test.ts` |
+| BRK-8 | The generic command edge is behind the broker key guard. | `__tests__/command-edge-key-guard.test.ts` |
+| BRK-9 | A broker reply larger than `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused instead of buffered. | `broker/broker-wire-hardening.test.ts` |
+| BRK-10 (part) | The verify probe's reply is read bounded and prototype-safe. | `broker/n8n-gateway-auth.test.ts` |
+| F5 | Artifact-store filenames are injective: an id with special characters gets a hash-suffixed name, and its scope is stored inside the sealed file. | `lib/artifact-store.test.ts` |
+| F7 | A collaboration stream cannot be opened under a client id another participant holds; comments are budgeted per account per hour (`COMMENTS_MAX_PER_USER_HOUR`, default 300). | `__tests__/collab-routes.test.ts`, `lib/comments.test.ts` |
+| AUTHN-8 | A per-session revoke reaches every replica: a replica re-asks the shared store on first sight, after a failed read and every `SESSION_REVOKE_RECHECK_SECONDS` (15), and the request waits for the answer. | `__tests__/fleet-session-revocation.test.ts` |
+| AUTHN-9 (part) | The SAML replay-protection mode is decided after shared state has settled, and a warning is logged when it ends up off. | `lib/saml.test.ts` |
+| AUTHN-10 | The passkey attestation policy is applied when a key is used, not only when it is enrolled. | `lib/webauthn-registration.test.ts` |
+| K8S-HA-1 | The HA overlay gives the n8n main and workers the gateway-auth settings. | (manifest) |
+| K8S-2 | Azure WireServer is in the metadata egress block; OTLP headers are rendered into the Secret; one n8n pin across compose and Kubernetes. | (manifests; the live-n8n CI job runs the new pin) |
+| CI-4 (part) | The semgrep job container is pinned by digest; throwaway `npm install`s name exact versions and run no install scripts; the workflow guard enforces both. | `scripts/src/guard-workflows.test.ts` |
 
 ## Still open after this change
 
-**Decisions for the maintainer.** SLIM-1 (whether the slim profile should bind
-to loopback or refuse demo auth on a routable address); AUTHN-7 (a magic-link allow-list); REL-1
-(restricting the release workflow to protected tags); SECRET-2 (a `SESSION_SECRET` length floor would stop
-existing short-secret deployments from booting).
+Nothing here is reachable by an outsider on a deployment configured as the documentation says. Each item
+is a residual with its reason.
 
-**Not yet fixed.** BRK-6 (nonce cache expiry and eviction in the n8n gate; needs the eight workflows
-regenerated); the rest of AUDITKEY-1 (a chain sealed under a superseded key version still verifies, and
-fixing that needs key versions to survive a restart, which they do not in single-replica mode); the rest
-of AUTHN-4 (a per-account login limit); F3; AUTHN-6; PROXY-2; STANDALONE-1; and the Low table except F6.
+- **AUDITKEY-1 (rest) — ACCEPTED.** A chain sealed under a superseded audit-key version still verifies.
+  Refusing it needs key versions that survive a restart; they do only when `SECURITY_STATE_FILE` is set,
+  and a check that holds on some deployments and silently not on others is worse than none. The key
+  separation that made the finding exploitable (the audit key derived from `BROKER_PSK`) is fixed.
+- **AUTHN-7 — OPT-IN.** Without `MAGIC_LINK_ALLOWED`, magic-link sign-in still admits any mailbox at the
+  default role. Changing the default would lock out existing magic-link deployments; the startup check
+  now says so.
+- **SECRET-2 — PARTLY FIXED.** A `SESSION_SECRET` shorter than 32 characters is reported, not refused:
+  refusing would stop existing deployments from booting on upgrade.
+- **AUTHN-8 — residual lag.** A replica that already knows a session learns of a revoke made elsewhere
+  within `SESSION_REVOKE_RECHECK_SECONDS` (default 15). If the shared store does not answer within
+  500 ms the request goes ahead and the check is retried on the next one.
+- **AUTHN-9 (rest) — ACCEPTED.** With `REDIS_URL` set but no working Redis client, SAML replay protection
+  is still off (a per-replica cache would reject legitimate sign-ins); it is now logged, and the
+  fleet-readiness gate already refuses traffic to such a replica.
+- **BRK-10 (rest) — ACCEPTED, documented in `artifacts/n8n-blueprints/README.md`.** n8n stores execution
+  data, which includes the opened request and so the user's bearer token, until it prunes it; the gate's
+  401 answers name the reason; the `Seal reply` node finds the gate by node name (a renamed node yields an
+  unsealed reply, which the gateway refuses); revoking a key version in the gateway does not reach n8n —
+  change `BROKER_PSK` on both sides.
+- **CI-4 (rest) — ACCEPTED.** Branches other than `main` install the latest pnpm by policy, so a breaking
+  pnpm release shows up on `next` and never on a release; `main` and the image stay pinned.
+- **F5 — upgrade note.** A collection whose user, programme or project id contains a character outside
+  `A–Z a–z 0–9 _ . @ -` (or is longer than 200 characters) moves to a new filename and the old file is no
+  longer read. The old name cannot be adopted automatically, because that name is exactly what two ids
+  shared. See the changelog for the rename.
 
 ---
 
@@ -162,43 +208,43 @@ of AUTHN-4 (a per-account login limit); F3; AUTHN-6; PROXY-2; STANDALONE-1; and 
 
 | ID | Finding | Proof | Status |
 |---|---|---|---|
-| SLIM-1 | Slim compose publishes the gateway on all interfaces with demo auth: anyone on the network is admin. Documented as an accepted choice for one trusted operator, but it is the profile's default. | reproduced | DECISION |
-| BRK-6 | n8n gate replay gaps: a nonce is forgotten five minutes after arrival while the request stays fresh until `ts + 5 min` (clock skew opens a window), and at 5,000 remembered nonces live ones are evicted. | reproduced | OPEN |
+| SLIM-1 | Slim compose publishes the gateway on all interfaces with demo auth: anyone on the network is admin. Documented as an accepted choice for one trusted operator, but it is the profile's default. | reproduced | **FIXED** (loopback by default) |
+| BRK-6 | n8n gate replay gaps: a nonce is forgotten five minutes after arrival while the request stays fresh until `ts + 5 min` (clock skew opens a window), and at 5,000 remembered nonces live ones are evicted. | reproduced | **FIXED** |
 | BRK-4 | Attachments: any well-formed `storageKey` is accepted at record time, so a contributor can alias another user's file and delete it, or evict a room's pointers. | reproduced | **FIXED** |
 | BRK-5 | One unauthenticated request (`/portal/%zz`) crashes the attachments sidecar. | reproduced | **FIXED** |
 | APPROVE-1 | The second approver of `settings.relax` is not shown what the change is. | reproduced | **FIXED** |
-| AUDITKEY-1 | The audit-chain key falls back to `BROKER_PSK`, which n8n also holds; chains under a revoked key version still verify. | reproduced | **PARTLY FIXED** (key separation done; version-regress check OPEN) |
+| AUDITKEY-1 | The audit-chain key falls back to `BROKER_PSK`, which n8n also holds; chains under a revoked key version still verify. | reproduced | **PARTLY FIXED** (key separation done; version-regress check ACCEPTED) |
 | F2 | A portal guest reaches the MCP endpoint and reads uncurated project data (both features off by default). | reproduced | **FIXED** |
-| F3 | SSE relay has no backpressure: one contributor can exhaust gateway memory. | reviewer's run | OPEN |
+| F3 | SSE relay has no backpressure: one contributor can exhaust gateway memory. | reviewer's run | **FIXED** |
 | F4 | Personal-task ownership is matched against the session display name. | reproduced | **FIXED** |
-| PROXY-2 | Helm's automatic `TRUST_PROXY=1` is wrong for the chart's AKS and GKE overlays. | reproduced (limiter) | OPEN |
-| AUTHN-4 | Login throttle keys on the raw IPv6 address; no per-account limit. | reproduced | **PARTLY FIXED** (IPv6 /64 keying done; per-account limit OPEN) |
+| PROXY-2 | Helm's automatic `TRUST_PROXY=1` is wrong for the chart's AKS and GKE overlays. | reproduced (limiter) | **FIXED** |
+| AUTHN-4 | Login throttle keys on the raw IPv6 address; no per-account limit. | reproduced | **FIXED** |
 | AUTHN-5 | Deactivating, deleting or re-passwording a local user leaves their sessions valid. | reproduced | **FIXED** |
-| AUTHN-6 | SSE streams outlive logout; their keep-alive trips fork detection and signs the user out everywhere. | reviewer's run | OPEN |
-| AUTHN-7 | Magic-link sign-in admits any mailbox at the default role; no allow-list. | reproduced | DECISION |
-| STANDALONE-1 | Standalone compose: the Docker socket proxy is reachable by every container; Ollama is routed without auth. | read | OPEN |
-| REL-1 | The release workflow builds and attests an image from any tag or branch. | read | OPEN |
+| AUTHN-6 | SSE streams outlive logout; their keep-alive trips fork detection and signs the user out everywhere. | reviewer's run | **FIXED** |
+| AUTHN-7 | Magic-link sign-in admits any mailbox at the default role; no allow-list. | reproduced | **OPT-IN** (`MAGIC_LINK_ALLOWED`) |
+| STANDALONE-1 | Standalone compose: the Docker socket proxy is reachable by every container; Ollama is routed without auth. | read | **FIXED** |
+| REL-1 | The release workflow builds and attests an image from any tag or branch. | read | **FIXED** |
 
 ## Low
 
-| ID | Finding | Proof (OPEN unless marked) |
-|---|---|---|
-| BRK-7 | An OmniProject API token is forwarded to the vendor as the user credential. | reproduced |
-| BRK-8 | The generic command edge is not behind the broker key guard. | reproduced |
-| BRK-9 | No size bound on a broker reply. | reviewer's run |
-| BRK-10 | Smaller broker items: bearer in n8n execution data, fixed-name `Seal reply` lookup, verbose 401 reasons, raw `JSON.parse` on two reply paths, key revocation not honoured by the gate. | read |
-| F5 | Artifact-store scope filenames are not injective; two subs can share one file. | reproduced |
-| F6 | Two more polynomial regular expressions (`settings.ts` digest recipients, `recurrence.ts`). | reproduced — **FIXED** |
-| F7 | Unbounded number of comment rooms; collab stream ids can be taken over. | read |
-| AUTHN-8 | Fleet revocation is asynchronous and one-shot. | reviewer's run |
-| AUTHN-9 | SAML replay protection is decided once and silently off when Redis is declared but not connected. | reviewer's run |
-| AUTHN-10 | `WEBAUTHN_REQUIRE_ATTESTATION` is enforced at enrolment only. | reproduced |
-| AUTHN-11 | Login CSRF on `/auth/local`. | reproduced |
-| AUTHN-12 | A failed login records the attacker's location as the account's last login. | read |
-| K8S-HA-1 | The HA overlay's n8n Deployment lacks the gateway-auth environment. | read |
-| CI-4 | Pinning gaps the workflow guard does not see (job container tag, pnpm `latest`, unpinned `npm i`). | read |
-| K8S-2 | OTLP headers in a ConfigMap; metadata block misses Azure WireServer; n8n pin drift between k8s and compose. | read |
-| SECRET-2 | `SESSION_SECRET` has no length floor; the post-load guard checks one constant. | read |
+| ID | Finding | Proof | Status |
+|---|---|---|---|
+| BRK-7 | An OmniProject API token is forwarded to the vendor as the user credential. | reproduced | **FIXED** |
+| BRK-8 | The generic command edge is not behind the broker key guard. | reproduced | **FIXED** |
+| BRK-9 | No size bound on a broker reply. | reviewer's run | **FIXED** |
+| BRK-10 | Smaller broker items: bearer in n8n execution data, fixed-name `Seal reply` lookup, verbose 401 reasons, an unguarded parse of the verify probe's reply, key revocation not honoured by the gate. | read | **PARTLY FIXED** (probe parse; the rest ACCEPTED and documented) |
+| F5 | Artifact-store scope filenames are not injective; two subs can share one file. | reproduced | **FIXED** |
+| F6 | Two more polynomial regular expressions (`settings.ts` digest recipients, `recurrence.ts`). | reproduced | **FIXED** |
+| F7 | Unbounded number of comment rooms; collab stream ids can be taken over. | read | **FIXED** |
+| AUTHN-8 | Fleet revocation is asynchronous and one-shot. On review it was worse than reported: a replica that had already seen a session never asked the shared store again, so a logout on one replica did not reach it at all. | reproduced | **FIXED** (≤ 15 s lag on replicas that know the session) |
+| AUTHN-9 | SAML replay protection is decided once and silently off when Redis is declared but not connected. | reviewer's run | **PARTLY FIXED** (start-up race and silence; the rest ACCEPTED) |
+| AUTHN-10 | `WEBAUTHN_REQUIRE_ATTESTATION` is enforced at enrolment only. | reproduced | **FIXED** |
+| AUTHN-11 | Login CSRF on `/auth/local`. | reproduced | **FIXED** |
+| AUTHN-12 | A failed login records the attacker's location as the account's last login. | read | **FIXED** |
+| K8S-HA-1 | The HA overlay's n8n Deployment lacks the gateway-auth environment. | read | **FIXED** |
+| CI-4 | Pinning gaps the workflow guard does not see (job container tag, pnpm `latest`, unpinned `npm i`). | read | **PARTLY FIXED** (pnpm `latest` off `main` ACCEPTED) |
+| K8S-2 | OTLP headers in a ConfigMap; metadata block misses Azure WireServer; n8n pin drift between k8s and compose. | read | **FIXED** |
+| SECRET-2 | `SESSION_SECRET` has no length floor; the post-load guard checks one constant. | read | **PARTLY FIXED** (placeholders refused with local accounts; short secrets reported) |
 
 ## What was attacked and held (not exhaustive)
 

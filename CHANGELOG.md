@@ -8,8 +8,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 Fixes from the December 2026 security audit
 ([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md)), which found one
-Critical and ten High issues after 0.10.0 was prepared. Not every finding is closed: the audit document
-lists what is still open and which fixes are waiting on a maintainer decision.
+Critical, ten High, sixteen Medium and sixteen Low issues after 0.10.0 was prepared. All of them have a
+fix here except a short list of residuals that the audit document records with their reasons.
 
 **Upgrade notes — action required.**
 
@@ -46,6 +46,46 @@ lists what is still open and which fixes are waiting on a maintainer decision.
   by display name, set `TASK_OWNER_MATCH_NAME=true`.
 - **Attachments.** `POST /attachments/:roomId` accepts only a `storageKey` issued to the caller for that
   room by `…/upload-ticket`, once. Malformed room ids are a 400.
+- **Slim compose profile binds to `127.0.0.1`.** It runs demo sign-in (everyone is admin), so it is no
+  longer published on every interface by default. Put a reverse proxy in front of it, or set
+  `OMNI_BIND_ADDR=0.0.0.0` to publish it as before.
+- **Standalone compose: the Ollama route asks for the dashboard login** (the same basic-auth as the
+  Traefik dashboard). Anything calling Ollama through Traefik must send those credentials.
+- **Releases only from version tags on `main`.** The release workflow refuses a branch, a non-version
+  tag, or a tag whose commit is not on `main`.
+- **Repeated failed sign-ins lock the account, not only the address.** Ten failures in fifteen minutes
+  for one account answer `429 { code: "account_throttled" }` until the window passes, wherever they come
+  from. This means someone who knows a username can lock its owner out for up to fifteen minutes at a
+  time; set `AUTH_ACCOUNT_FAIL_MAX` to tune it (`0` turns it off).
+- **Sign-in from another origin is refused.** `POST /auth/local`, `/auth/local/bootstrap` and
+  `/auth/magic/request` answer 403 when the browser announces an Origin the gateway does not serve. Add
+  a legitimate separate front-end origin to `CSRF_TRUSTED_ORIGINS`.
+- **Local accounts and placeholder secrets.** With local accounts, the gateway refuses to start on a
+  known placeholder `SESSION_SECRET` (it already refused the built-in default). A secret shorter than 32
+  characters is reported by the startup check; lengthen it when convenient (sessions end when it changes).
+- **Passkeys under `WEBAUTHN_REQUIRE_ATTESTATION`.** The policy now applies when a passkey is used. A
+  passkey enrolled before the policy was turned on, or without a verifiable attestation, stops working
+  for step-up and approvals and must be enrolled again.
+- **API tokens are not forwarded to the broker.** A request authenticated by an OmniProject API token no
+  longer carries that token to the broker as the caller's credential. A workflow that used it to call a
+  backend must use its own credential.
+- **Broker with no `BROKER_PSK`.** `POST /api/broker/command` now answers 401 outside dev mode when no
+  broker key is configured, as the typed routes already did.
+- **Stored collections for ids with special characters.** A user, programme or project id containing a
+  character outside `A–Z a–z 0–9 _ . @ -` (for example an Auth0 subject `auth0|…` or a plus-addressed
+  e-mail) or longer than 200 characters now gets its own file,
+  `<kind>-<sanitised id>~<first 16 hex of sha256(id)>.json`, under `artifacts/<type>/`. The old file
+  (`<kind>-<sanitised id>.json`) is no longer read for that id, because two different ids could share
+  it. To carry data over, rename the old file to the new name while the gateway is stopped; ids made
+  only of the characters above are unaffected.
+- **Kubernetes.** The HA overlay now gives n8n `BROKER_PSK`, `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and
+  `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`; without them its workflows refused every request. The Helm
+  chart renders `otel.headers` into the Secret instead of the ConfigMap; with `secret.existingSecret`,
+  put `OTEL_EXPORTER_OTLP_HEADERS` in that Secret. The GKE overlay sets `TRUST_PROXY=2`. Compose
+  profiles and the setup wizard move to n8n 1.123.111, matching the Kubernetes manifests.
+- **Multi-replica (`REDIS_URL`).** Each request for a session a replica has no recent answer about waits
+  for one read of the shared store (up to 500 ms) so that a logout elsewhere is honoured; replicas
+  re-check every `SESSION_REVOKE_RECHECK_SECONDS` (default 15).
 
 ### Security
 
@@ -79,6 +119,37 @@ lists what is still open and which fixes are waiting on a maintainer decision.
 - **Guest accounts** are refused at the MCP endpoint.
 - **Login throttle** treats an IPv6 /64 as one client.
 - Two more regular expressions that were quadratic on crafted input are gone.
+- **n8n gate replay window.** A request's nonce is remembered for as long as the request stays fresh, and
+  the gate refuses older requests once its bounded memory has had to drop entries. Re-import the
+  workflows to pick this up.
+- **Sign-in.** Failures are also limited per account; a failed guess is no longer recorded as the
+  account's last sign-in location; a cross-site form can no longer sign a browser into someone else's
+  account.
+- **Logout reaches every replica.** In a multi-replica deployment a session signed out on one replica
+  kept working on any replica that had already seen it until the cookie expired. Replicas now re-check
+  the shared revoke marker, retry a failed check, and hold the first request for the answer.
+- **Event streams end with their session** (logout, revoke, expiry, deprovisioning), and a client that
+  stops reading is disconnected instead of being buffered without limit (`SSE_MAX_BUFFER_BYTES`).
+- **Magic-link sign-in can be restricted** to listed domains or addresses with `MAGIC_LINK_ALLOWED`; the
+  startup check warns while it is open to any mailbox.
+- **Passkey attestation policy** is enforced at use as well as at enrolment.
+- **Stored collections** for two different user or project ids could share one file when the ids differed
+  only in special characters; filenames are now unique per id.
+- **Collaboration.** A co-editing or whiteboard stream cannot be opened under a client id another
+  participant holds; comments are budgeted per account per hour (`COMMENTS_MAX_PER_USER_HOUR`).
+- **Broker.** The generic command route is behind the broker key guard; a reply larger than
+  `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused; an OmniProject API token is not forwarded as a backend
+  credential; the workflow verify probe's reply is read bounded.
+- **SAML replay protection** no longer settles on "off" when a sign-in arrives while Redis is still
+  connecting, and says so in the log when it is off.
+- **Proxies.** Forwarded addresses that carry a port (Azure Application Gateway) are normalised before
+  rate limiting.
+- **Deployment.** Standalone compose isolates the Docker socket proxy on its own network and puts the
+  Ollama route behind a login; the slim profile binds to loopback; the Kubernetes egress block covers
+  the Azure WireServer address; OTLP headers move to the Secret.
+- **Build pipeline.** The release workflow runs only for version tags on `main`; the semgrep job
+  container is pinned by digest and throwaway `npm install`s name exact versions, both enforced by the
+  workflow guard.
 
 ## [0.10.0] — 2026-12-24
 

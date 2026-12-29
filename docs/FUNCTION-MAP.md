@@ -1429,6 +1429,7 @@ Comment threads — lightweight collaboration on a work item, stored in the EPHE
 
 | Function | What it does |
 | --- | --- |
+| `withinCommentBudget` | Count one comment against the author's hourly budget; false once the budget is spent. |
 | `parseMentions` | Extract @mentions from a body: `@token` where token is `[A-Za-z0-9._-]` (1–64 chars), at a word boundary. |
 | `addComment` | Add a comment to a room's thread. |
 | `listComments` | The room's thread, oldest first (stable — ties broken by id). |
@@ -2693,6 +2694,8 @@ Magic-link / email-OTP — passwordless sign-in for orgs with NO IdP (the charit
 | Function | What it does |
 | --- | --- |
 | `magicLinkEnabled` | Magic-link / email-OTP — passwordless sign-in for orgs with NO IdP (the charity/SME / homelab who haven't wired OIDC or SAML and don't want a directory). |
+| `magicLinkRestricted` | Whether a `MAGIC_LINK_ALLOWED` list is configured at all. |
+| `magicLinkAdmits` | May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different domain). |
 | `isValidEmail` | A lightweight, dependency-free email shape check (not RFC-exhaustive) bounded to 254 chars. |
 | `guestPortalEnabled` | Whether the client-facing GUEST portal is enabled. |
 | `mintMagicToken` | Mint a sealed, single-use, time-boxed magic token for an email. |
@@ -2959,7 +2962,9 @@ Passkey (WebAuthn) signing foundation for approvals — the crypto that makes an
 | --- | --- |
 | `registerCredential` | Store a passkey public key for a user (validates the SPKI parses as an EC P-256 key first). |
 | `credentialsFor` | Every passkey registered for a user (empty if none / malformed). |
-| `getCredential` | One registered credential for `sub` by its id, or null when the user has no such passkey. |
+| `attestationRequired` | Must a passkey be a verifiable, trust-anchored (hardware-backed) one? Default: no. |
+| `credentialMeetsPolicy` | Is a stored credential acceptable under the attestation policy IN FORCE NOW? The policy used to be checked at enrolment only, so a key enrolled before `WEBAUTHN_REQUIRE_ATTESTATION` was turned on — or one that never presented a verifiable attestation — kept satisfying step-up and signing approvals on a deployment that says it accepts hardware-backed keys only (security audit AUTHN-10). |
+| `getCredential` | One registered credential for `sub` by its id that may be USED now, or null when the user has no such passkey or it does not meet the current attestation policy (it must be re-enrolled). |
 | `revokeCredentials` | Revoke ALL of a user's passkeys — the offboarding hook AND the admin/PMO "revoke a named individual" action: once revoked, their signatures no longer verify, so any responsibility acceptance keyed to them lapses (design §4.2). |
 | `revokeAllCredentials` | Revoke EVERYONE's passkeys — an admin/PMO emergency reset (e.g. suspected mass compromise). |
 | `issueChallenge` | Issue a fresh, one-time challenge for a specific approval `scope` (e.g. `${proposalId}:${stageId}`), binding the exact content being approved via `contentHash` so a signature can't be lifted onto another action. |
@@ -3987,6 +3992,7 @@ Concurrent-session cap.
 | `listUserSessions` | The caller's live (non-revoked) sessions, newest-activity first. |
 | `revokeSession` | Revoke ONE of a user's sessions by its public handle. |
 | `revokeOtherSessions` | Revoke every session EXCEPT the one identified by keepPublicId ("sign out all other devices"). |
+| `pendingRevokeCheck` | The fleet check now in flight for a session, if any — awaited by the request gate so a session this replica cannot yet vouch for is not served before the fleet has answered. |
 | `isSessionRevoked` | Whether a session (by sub+salt) has been revoked. |
 | `__resetSessionRegistry` | Test-only: clear the registry. |
 
@@ -3997,6 +4003,7 @@ The session-cookie signing secret's boot-time guard, factored out of app.ts so t
 | Function | What it does |
 | --- | --- |
 | `evaluateSessionSecret` | Evaluate the guard (pure). |
+| `isKnownPlaceholderSecret` | True for the publicly-known placeholder secrets that ship in the repo's example/compose files (docker-compose.dev.yml's `dev-only-insecure-session-secret-change-me`, the load-test rig's `loadtest-not-a-secret-change-me`, `.env.example`, …). |
 | `assertSessionSecretForLocalPrincipals` | Post-config-load re-check for NATIVE LOCAL ACCOUNTS. |
 | `resolveSessionSecret` | Boot hook: evaluate the guard and throw (refuse to boot) when it fails. |
 
@@ -4103,6 +4110,7 @@ Shared-state seam (roadmap §2) — an OPT-IN key/value store the per-replica re
 | Function | What it does |
 | --- | --- |
 | `sharedStateMode` | Whether shared state is per-replica ("in-process") or fleet-wide ("redis"). |
+| `sharedStateReady` | Resolves once the backing store is decided (Redis connected-or-given-up, or immediately when none is declared). |
 | `sharedRingPush` | Append `value` to the shared ring under `prefix`, keeping at most ~`max` entries. |
 | `sharedRingRead` | The shared ring's entries under `prefix`, oldest→newest, capped at `max`. |
 | `__resetSharedStateForTest` | Test-only: reset to a fresh in-process backend (drops any Redis binding + data). |
@@ -4552,7 +4560,6 @@ Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side.
 | --- | --- |
 | `webauthnRpId` | Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side. |
 | `webauthnOrigin` | — |
-| `attestationRequired` | Must enrolment present a verifiable, trust-anchored attestation (hardware-backed key)? Default: no. |
 | `beginRegistration` | The creation options for `navigator.credentials.create`, plus the one-time challenge stored for `sub`. |
 | `assertAttestationPolicy` | Enforce the attestation policy on an already ceremony-verified registration. |
 | `finishRegistration` | Verify a registration response against the challenge issued to `sub`, enforce the attestation policy, and store the credential. |
@@ -4740,6 +4747,7 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | `baseUrl` | The gateway's own public base URL for THIS request — see `resolveBaseUrl` for the hardening. |
 | `setSession` | Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`, `kver`) when absent and advancing the rotation sequence. |
 | `slideSession` | Slide the idle timeout forward on activity: re-stamp `seen` (throttled) so an active user stays signed in, and tidy up an expired/garbage session cookie. |
+| `fleetRevocationGate` | In a declared fleet, hold a request until this replica knows whether its session was revoked elsewhere. |
 | `sessionEndedSince` | Has a session that was read EARLIER ended since — signed out, revoked, its key retired, or past its absolute lifetime? For long-lived streams, which must stop when their session does. |
 | `getSession` | Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. |
 | `getRealSession` | The REAL signed-in session, ignoring any impersonation — used to authorise starting/stopping an impersonation against the genuine actor. |
