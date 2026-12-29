@@ -30,8 +30,27 @@ export interface SessionSecretResult {
   /** The production signals found (empty if the NODE_ENV label already reads production —
    *  that alone is reason enough, no signal detail needed). */
   signals: string[];
-  /** False when the environment looks like production but the secret is missing/default. */
+  /** False when the environment looks like production but the secret is missing, a known default, or
+   *  too short. */
   ok: boolean;
+  /** Why `ok` is false: a missing/public value, or a real one that is under the length floor. */
+  problem?: "weak" | "short";
+}
+
+/** Below this many characters a `SESSION_SECRET` is refused on a production-like deployment (and
+ *  reported everywhere else). `openssl rand -hex 32`, the value every guide gives, is 64. */
+export const SESSION_SECRET_MIN_LENGTH = 32;
+
+/**
+ * Is this secret under the length floor, with no override? A short secret can be guessed offline by
+ * anyone holding one session cookie, so it is refused rather than reported (security audit SECRET-2).
+ * `SESSION_SECRET_ALLOW_SHORT=true` is the explicit, temporary way past the refusal for a deployment
+ * that is in the middle of replacing its secret — see the migration in `.env.example`
+ * (`AT_REST_SECRET` keeps sealed data readable while `SESSION_SECRET` changes).
+ */
+export function sessionSecretTooShort(secret: string | undefined, env: Env): boolean {
+  if (!secret || secret.length >= SESSION_SECRET_MIN_LENGTH) return false;
+  return (env["SESSION_SECRET_ALLOW_SHORT"] ?? "").trim().toLowerCase() !== "true";
 }
 
 /** Evaluate the guard (pure). */
@@ -44,7 +63,9 @@ export function evaluateSessionSecret(env: Env): SessionSecretResult {
   const signals = isNodeProd ? [] : productionSignals(env);
   const looksProduction = isNodeProd || signals.length > 0;
   const weak = !fromEnv || fromEnv === DEV_SESSION_SECRET || isKnownPlaceholderSecret(fromEnv);
-  return { secret: fromEnv || DEV_SESSION_SECRET, looksProduction, signals, ok: !(looksProduction && weak) };
+  const short = !weak && sessionSecretTooShort(fromEnv, env);
+  const problem = weak ? "weak" as const : short ? "short" as const : undefined;
+  return { secret: fromEnv || DEV_SESSION_SECRET, looksProduction, signals, ok: !(looksProduction && problem), ...(looksProduction && problem ? { problem } : {}) };
 }
 
 /**
@@ -82,6 +103,7 @@ export function assertSessionSecretForLocalPrincipals(hasLocalPrincipals: boolea
   // placeholder (the dev or load-test compose value) passed it (security audit SECRET-2). A declared
   // development instance keeps its convenience default.
   const weak = !fromEnv || fromEnv === DEV_SESSION_SECRET || (isKnownPlaceholderSecret(fromEnv) && !devModeActive(env));
+  if (!weak && sessionSecretTooShort(fromEnv, env) && !devModeActive(env)) throw new Error(SHORT_SECRET_MESSAGE(fromEnv!.length));
   if (!weak) return;
   throw new Error(
     "SESSION_SECRET must be set to a strong, non-default value: this instance has native local accounts " +
@@ -91,13 +113,23 @@ export function assertSessionSecretForLocalPrincipals(hasLocalPrincipals: boolea
   );
 }
 
-/** Below this many characters a `SESSION_SECRET` is reported by the security self-check. `openssl rand
- *  -hex 32`, the value every guide gives, is 64. */
-export const SESSION_SECRET_MIN_LENGTH = 32;
+/** The refusal for a real but short secret: what is wrong, and the way through that keeps sealed data. */
+const SHORT_SECRET_MESSAGE = (length: number): string =>
+  `SESSION_SECRET is ${length} characters; at least ${SESSION_SECRET_MIN_LENGTH} are required. It signs and seals every session, and ` +
+  "anyone holding one session cookie can try to guess a short secret offline. To replace it without losing sealed data: set " +
+  "AT_REST_SECRET to the CURRENT value (stored secrets stay readable), set AUDIT_KEY and PROVENANCE_KEY to it too unless they are " +
+  "already set (earlier audit seals and provenance keep verifying), then set SESSION_SECRET to a new value from `openssl rand -hex 32` " +
+  "and restart — everyone is signed out once. To boot unchanged while you arrange that, set SESSION_SECRET_ALLOW_SHORT=true.";
 
 /** Boot hook: evaluate the guard and throw (refuse to boot) when it fails. */
 export function resolveSessionSecret(env: Env = process.env): string {
   const r = evaluateSessionSecret(env);
+  if (!r.ok && r.problem === "short") {
+    throw new Error(
+      SHORT_SECRET_MESSAGE(r.secret.length) +
+        (r.signals.length > 0 ? ` (This looks like a production deployment: ${r.signals.join("; ")}.)` : ""),
+    );
+  }
   if (!r.ok) {
     throw new Error(
       "SESSION_SECRET must be set to a strong, non-default value" +

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
  * and rejects a bad patch ATOMICALLY (it throws before writing anything to the store), so these
  * invalid-patch calls never mutate global settings — the afterEach reset is defensive only.
  */
-process.env["SESSION_SECRET"] ??= "test-settings-validation-secret";
+process.env["SESSION_SECRET"] ??= "test-settings-validation-secret-padded-to-32-chars";
 process.env["NODE_ENV"] ??= "production";
 process.env["SECURITY_STRICT"] ??= "off";
 

@@ -11,7 +11,7 @@ import path from "node:path";
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "magic-allow-"));
 process.env["OMNI_CONFIG_DIR"] = DIR;
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 process.env["CSRF_DISABLED"] = "true";
 process.env["MAGIC_LINK_ENABLED"] = "true";
 process.env["MAGIC_LINK_ALLOWED"] = "example.org";
@@ -50,4 +50,23 @@ test("a link minted for a mailbox that is not on the list is refused at verify; 
   const ok = await fetch(`${h.base}/api/auth/magic/verify?token=${encodeURIComponent(good)}`, { redirect: "manual" });
   assert.equal(ok.status, 302);
   assert.equal(ok.headers.getSetCookie().some((c) => c.startsWith("omni_session=")), true);
+});
+
+test("with no list nobody is admitted; `*` is open sign-up, asked for by name", async () => {
+  const saved = process.env["MAGIC_LINK_ALLOWED"];
+  try {
+    delete process.env["MAGIC_LINK_ALLOWED"];
+    const none = await request("ada@example.org");
+    assert.equal(none.status, 200, "same answer as ever: the reply says nothing about the list");
+    assert.equal(none.body.devLink, undefined, "no list ⇒ no link, even for a mailbox that used to be listed");
+    const minted = mintMagicToken("ada@example.org", Date.now());
+    const refused = await fetch(`${h.base}/api/auth/magic/verify?token=${encodeURIComponent(minted)}`, { redirect: "manual" });
+    assert.equal(refused.status, 403);
+
+    process.env["MAGIC_LINK_ALLOWED"] = "*";
+    const anyone = await request("stranger@elsewhere.test");
+    assert.ok(anyone.body.devLink, "`*` admits any mailbox");
+  } finally {
+    if (saved === undefined) delete process.env["MAGIC_LINK_ALLOWED"]; else process.env["MAGIC_LINK_ALLOWED"] = saved;
+  }
 });

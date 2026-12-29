@@ -30,7 +30,7 @@ export function magicLinkEnabled(): boolean {
   return isTruthy(process.env["MAGIC_LINK_ENABLED"]) && !isOidcConfigured && !isSamlConfigured();
 }
 
-export { magicLinkRestricted, magicLinkAdmits } from "./magic-link-allowlist";
+export { magicLinkRestricted, magicLinkOpen, magicLinkAdmits } from "./magic-link-allowlist";
 
 /** A lightweight, dependency-free email shape check (not RFC-exhaustive) bounded to 254 chars. Uses the
  *  linear {@link isEmailShape} — the old inline regex was polynomial-backtracking (CWE-1333). */

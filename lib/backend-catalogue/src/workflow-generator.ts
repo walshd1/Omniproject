@@ -24,7 +24,7 @@ interface N8nWorkflow {
   name: string;
   meta: { templateId: string; description: string };
   active: boolean;
-  settings: { executionOrder: string };
+  settings: Record<string, unknown>;
   pinData: Record<string, never>;
   nodes: WorkflowNode[];
   connections: N8nConnections;

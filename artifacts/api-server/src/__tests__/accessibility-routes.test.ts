@@ -12,7 +12,7 @@ import { startHarness, adminCookie, memberCookie, type Harness } from "./_harnes
  *  - the value surfaces beneath a fresh user at GET /api/me/prefs (`orgDefaults`), user-final on top.
  */
 
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "accessibility-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

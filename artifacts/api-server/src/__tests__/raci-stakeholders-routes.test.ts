@@ -10,7 +10,7 @@ import { startHarness, adminCookie, memberCookie, type Harness } from "./_harnes
  * and Stakeholders screens. GET/PUT (manager-gated write) + a /rows endpoint the screen table binds to.
  * The edit-policy gate reads the `collection-edit-roles` config def, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "raci-stakeholders-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

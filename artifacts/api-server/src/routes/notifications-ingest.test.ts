@@ -11,7 +11,7 @@ import type { Server } from "node:http";
  */
 const SECRET = "test-ingest-secret";
 process.env["NOTIFY_INGEST_SECRET"] = SECRET;
-process.env["SESSION_SECRET"] = "test-session-secret-ingest";
+process.env["SESSION_SECRET"] = "test-session-secret-ingest-padded-to-32-chars";
 process.env["RATE_LIMIT_DISABLED"] = "true";
 
 let server: Server;

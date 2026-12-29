@@ -12,8 +12,8 @@ A **security-hardening** release. It closes every remaining finding from the Nov
 audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) and the
 findings of a second audit in December
 ([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md): one Critical, ten
-High, sixteen Medium, sixteen Low), apart from a short list of residuals that document records with
-their reasons. It also puts the n8n gateway-authentication gate under test against a real n8n on every
+High, sixteen Medium, sixteen Low); that document also lists the bounded behaviour some fixes leave. It
+also puts the n8n gateway-authentication gate under test against a real n8n on every
 pull request, and adds one backend.
 
 **Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because these
@@ -76,9 +76,37 @@ changes need operator or client action:
 - **Sign-in from another origin is refused.** `POST /auth/local`, `/auth/local/bootstrap` and
   `/auth/magic/request` answer 403 when the browser announces an Origin the gateway does not serve. Add
   a legitimate separate front-end origin to `CSRF_TRUSTED_ORIGINS`.
-- **Local accounts and placeholder secrets.** With local accounts, the gateway refuses to start on a
-  known placeholder `SESSION_SECRET` (it already refused the built-in default). A secret shorter than 32
-  characters is reported by the startup check; lengthen it when convenient (sessions end when it changes).
+- **`SESSION_SECRET` must be at least 32 characters.** A production-like deployment (production
+  `NODE_ENV`, real sign-in configured, a public hostname, or local accounts) refuses to start with a
+  shorter one, and with local accounts it also refuses a known placeholder (it already refused the
+  built-in default). Do not just replace it: stored secrets (settings, the AI key vault, authenticator
+  secrets, saved credentials) are keyed by it and would become unreadable. Instead:
+  1. set the new `AT_REST_SECRET` to the **current** `SESSION_SECRET` value — stored secrets keep opening;
+  2. unless they are already set, set `AUDIT_KEY` and `PROVENANCE_KEY` to that same value — earlier audit
+     seals and provenance keep verifying;
+  3. set `SESSION_SECRET` to a new value from `openssl rand -hex 32` and restart. Everyone signs in again.
+
+  To start unchanged while you arrange that, set `SESSION_SECRET_ALLOW_SHORT=true` (the startup check
+  keeps reporting it).
+- **Audit chains in which the key version went backwards no longer verify.** This only affects a
+  deployment that revoked the audit key and later restarted without `SECURITY_STATE_FILE`: the restart
+  returned it to the retired key, and `POST /security/audit/verify` now reports the chain broken at that
+  link ("key version went backwards"). That is accurate — those links were sealed under a revoked key —
+  and cannot happen again, because the key version is now restored from the chain head.
+- **Magic-link sign-in needs `MAGIC_LINK_ALLOWED`.** With `MAGIC_LINK_ENABLED=true` and no list, nobody
+  can sign in by e-mailed link (it used to admit any mailbox at the default role). Set
+  `MAGIC_LINK_ALLOWED` to your domains and addresses (`example.org,ada@partner.org`), or to `*` if open
+  sign-up is what you want. Guest invites are unaffected.
+- **SAML with `REDIS_URL` set but no working Redis.** SAML sign-in answers 503 instead of running with
+  no request binding. Fix the Redis connection (is `ioredis` installed?), or set `SAML_STRICT_REPLAY=1`
+  (bind with a per-replica cache: one replica, or sticky sessions) or `=0` (knowingly unbound).
+- **n8n keeps no run data for these workflows.** Re-imported workflows tell n8n to save nothing of an
+  execution, because it contains the signed-in user's token. To debug a run, switch saving on for
+  that workflow in the n8n editor and off again afterwards. A `401` from a workflow no longer says which
+  check failed; set `OMNI_BROKER_VERBOSE_REJECT=true` on n8n while setting a host up.
+- **CI installs one pinned pnpm on every branch** (it floated to the latest on `next` and feature
+  branches). A new pnpm is adopted by a pull request that changes the version in the workflows and the
+  Dockerfile together.
 - **Passkeys under `WEBAUTHN_REQUIRE_ATTESTATION`.** The policy now applies when a passkey is used. A
   passkey enrolled before the policy was turned on, or without a verifiable attestation, stops working
   for step-up and approvals and must be enrolled again.
@@ -211,8 +239,17 @@ changes need operator or client action:
   the shared revoke marker, retry a failed check, and hold the first request for the answer.
 - **Event streams end with their session** (logout, revoke, expiry, deprovisioning), and a client that
   stops reading is disconnected instead of being buffered without limit (`SSE_MAX_BUFFER_BYTES`).
-- **Magic-link sign-in can be restricted** to listed domains or addresses with `MAGIC_LINK_ALLOWED`; the
-  startup check warns while it is open to any mailbox.
+- **Magic-link sign-in admits only listed mailboxes (AUTHN-7).** `MAGIC_LINK_ALLOWED` names the domains
+  and addresses that may sign in by e-mailed link. With no list nobody is admitted — turning the feature
+  on used to be open sign-up — and open sign-up now has to be asked for by name (`*`). The startup check
+  reports both.
+- **A short `SESSION_SECRET` is refused (SECRET-2).** It signs and seals every session, so anyone
+  holding one cookie could try to guess a short one offline. `AT_REST_SECRET` now keys stored secrets in
+  its place, which is what makes replacing a weak session secret possible without losing sealed data.
+- **A retired audit key cannot extend the audit chain (AUDITKEY-1).** The chain head records the key
+  version that sealed it and where each version took over. A restart or a sibling replica can no longer
+  go back to sealing under a revoked version, and verification refuses a link whose key version goes
+  backwards or that sits after its version was retired — so a leaked old key cannot forge new history.
 - **Passkey attestation policy** is enforced at use as well as at enrolment.
 - **Stored collections** for two different user or project ids could share one file when the ids differed
   only in special characters; filenames are now unique per id.
@@ -221,16 +258,25 @@ changes need operator or client action:
 - **Broker.** The generic command route is behind the broker key guard; a reply larger than
   `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused; an OmniProject API token is not forwarded as a backend
   credential; the workflow verify probe's reply is read bounded.
-- **SAML replay protection** no longer settles on "off" when a sign-in arrives while Redis is still
-  connecting, and says so in the log when it is off.
+- **n8n workflows keep and reveal less (BRK-10).** Shipped workflows tell n8n to save nothing of an
+  execution (it held the opened request, the user's token included). n8n 1.x then deletes the execution;
+  n8n 2.x keeps a stub holding the request as it arrived, still sealed, until it prunes it. CI reads
+  n8n's database after the live run and fails if the token or the opened request is there.
+  A refusal says only that the request was refused, not which check it reached.
+  `OMNI_BROKER_MIN_KEY_VERSION` on n8n retires a broker-key version revoked in the gateway. `Seal reply`
+  seals whenever the host holds a key, even if the gate node has been renamed. **Re-import** to pick
+  these up.
+- **SAML replay protection (AUTHN-9)** no longer settles on "off" when a sign-in arrives while Redis is
+  still connecting, and a deployment that declares Redis but has none refuses SAML sign-in rather than
+  accepting responses bound to no request.
 - **Proxies.** Forwarded addresses that carry a port (Azure Application Gateway) are normalised before
   rate limiting.
 - **Deployment.** Standalone compose isolates the Docker socket proxy on its own network and puts the
   Ollama route behind a login; the slim profile binds to loopback; the Kubernetes egress block covers
   the Azure WireServer address; OTLP headers move to the Secret.
 - **Build pipeline.** The release workflow runs only for version tags on `main`; the semgrep job
-  container is pinned by digest and throwaway `npm install`s name exact versions, both enforced by the
-  workflow guard.
+  container is pinned by digest, throwaway `npm install`s name exact versions, and pnpm is one exact
+  version on every branch (CI-4) — all enforced by the workflow guard.
 
 **November 2026 audit** ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)):
 

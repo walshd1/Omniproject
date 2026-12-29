@@ -79,6 +79,13 @@ For local experiments only, `OMNI_BROKER_ALLOW_UNSIGNED=true` on the n8n host ac
 requests when no key is set — never set it on a reachable instance. If you rotate the gateway's
 broker key version, set `OMNI_BROKER_KEY_VERSION` on n8n to match (default `1`).
 
+Optional, also on the n8n host:
+
+| n8n environment variable | Why |
+| --- | --- |
+| `OMNI_BROKER_MIN_KEY_VERSION=N` | Refuse requests signed under a broker-key version below `N`. Set it to the gateway's current version after you revoke the broker key there (Settings → Security → Keys), so the retired version stops working on the n8n side too. |
+| `OMNI_BROKER_VERBOSE_REJECT=true` | Make a `401` say which check refused the request (not sealed, seal did not open, bad signature, stale, replayed, retired key version). Use it while wiring a host up, then remove it. |
+
 **Checked against a real n8n.** `scripts/ci/n8n-live.sh` starts the n8n service from a shipped
 compose file, imports a generated workflow with n8n's CLI, activates it and drives the production
 webhook with the real gateway client and a fixture backend: outsiders are refused, the gateway is
@@ -102,15 +109,26 @@ Limits worth knowing:
 - Upgrading: **re-import** the workflow after updating — an older copy has no gateway
   authentication and reads the request body as plaintext, which a production gateway never sends.
 - `verify-backend --webhook` needs `BROKER_PSK` in its environment to probe an authenticated workflow.
-- n8n stores each execution's data, and a workflow's execution data includes the opened request —
-  the signed-in user's bearer token among it — until n8n prunes it (14 days by default). Treat the
-  n8n database as holding credentials: keep it private, and where you do not need the history set
-  `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none` (and consider `EXECUTIONS_DATA_MAX_AGE` in hours) on n8n.
-- Revoking a broker key version in the gateway stops the GATEWAY using it; these workflows keep
-  accepting whatever `BROKER_PSK` their n8n was started with. To cut off a leaked key, change
-  `BROKER_PSK` on both sides and restart n8n.
-- The gate's 401 answers say why a request was refused (stale, replayed, bad signature). That is
-  for the operator wiring it up; none of those reasons helps a caller who does not hold the key.
+- **No opened request is stored.** A workflow's execution data would include the opened request —
+  the signed-in user's bearer token among it — so every shipped workflow sets its own n8n settings to
+  save nothing (success, error, manual runs and progress). What that leaves depends on the n8n version.
+  n8n 1.x deletes the execution outright. n8n 2.x keeps a stub of each execution holding the request as
+  it arrived on the wire — still sealed, so it opens only with `BROKER_PSK` — until n8n's own pruning
+  removes it. CI reads n8n's database after the live run, on both versions, and fails if it finds the
+  user's token or the gate's output there. Either way n8n's execution list shows no run data for these
+  workflows: to debug a run, switch saving on for that workflow in the editor (Workflow settings) and off
+  again afterwards — while it is on, treat the n8n database as holding credentials. A workflow imported
+  before this change still saves its executions: **re-import it**.
+- **Revoking a key.** Revoking the broker key in the gateway moves the gateway to a new key version;
+  set `OMNI_BROKER_MIN_KEY_VERSION` on n8n to that version and restart n8n, and requests signed under
+  the retired one are refused there too. That covers a leaked *derived* key. If `BROKER_PSK` itself has
+  leaked, change it on both sides: every version is derived from it.
+- **A refusal does not say why.** The `401` body is `gateway authentication failed` whichever check
+  refused the request, so probing the webhook teaches nothing about how far an attempt got. A host that
+  is itself misconfigured (no key, `crypto` or `$env` blocked) still names the missing setting. Set
+  `OMNI_BROKER_VERBOSE_REJECT=true` on n8n to see the reason while you set a host up.
+- **Renaming the `Gateway auth` node** does not unseal replies: `Seal reply` seals whenever the host
+  holds a key and it cannot read the gate's verdict.
 
 Generated workflows include a **verify short-circuit**: when the verifier sends
 `{ "verify": true }`, the workflow returns a no-op acknowledgement so probing

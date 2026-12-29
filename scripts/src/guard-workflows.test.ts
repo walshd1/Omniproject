@@ -19,7 +19,7 @@ import { REPO_ROOT } from "./lib/repo-root";
 const DIR = path.join(REPO_ROOT, ".github/workflows");
 const files = fs.readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f)).sort();
 
-interface Step { name?: string; uses?: string; run?: string; env?: Record<string, unknown> }
+interface Step { name?: string; uses?: string; run?: string; env?: Record<string, unknown>; with?: Record<string, unknown> }
 interface Workflow { jobs?: Record<string, { steps?: Step[]; uses?: string; container?: string | { image?: string }; services?: Record<string, { image?: string }> }> }
 /** Every image a job runs IN or BESIDE (`container:` / `services:`), with where it is declared. */
 const jobImages = files.flatMap((file) => {
@@ -113,4 +113,22 @@ test("CI-4: an off-lockfile npm install names exact versions and runs no install
     assert.ok(args.includes("--ignore-scripts"), `${where(s)}: add --ignore-scripts`);
     for (const p of pkgs) assert.match(p, /^(@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+$/, `${where(s)}: pin ${p} to an exact version`);
   }
+});
+
+test("CI-4: pnpm is one exact version on every branch — in every workflow and in the Dockerfile", () => {
+  // pnpm runs with the repository checked out and decides what is installed. `latest`, a range, or an
+  // expression that picks a version by branch is code nobody reviewed, running in CI the day it ships.
+  const setups = steps.filter((s) => typeof s.step.uses === "string" && s.step.uses.startsWith("pnpm/action-setup@"));
+  assert.ok(setups.length >= 10, `the guard sees the pnpm installs (${setups.length})`);
+  const versions = new Set<string>();
+  for (const s of setups) {
+    const version = String(s.step.with?.["version"] ?? "");
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${where(s)}: pin pnpm to an exact version (found "${version}")`);
+    versions.add(version);
+  }
+  const dockerfile = fs.readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8");
+  const shipped = [...dockerfile.matchAll(/npm install -g pnpm@(\S+)/g)].map((m) => m[1]!);
+  assert.ok(shipped.length >= 1, "the Dockerfile installs pnpm by version");
+  for (const v of shipped) versions.add(v);
+  assert.equal(versions.size, 1, `one pnpm version everywhere, found: ${[...versions].join(", ")}`);
 });

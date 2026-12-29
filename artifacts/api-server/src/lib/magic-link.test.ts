@@ -78,10 +78,18 @@ test("guestPortalEnabled tracks GUEST_PORTAL_ENABLED, independent of SSO", () =>
   }
 });
 
-test("AUTHN-7: MAGIC_LINK_ALLOWED admits listed addresses and exact domains only; unset admits everyone", async () => {
-  const { magicLinkAdmits, magicLinkRestricted } = await import("./magic-link");
+test("AUTHN-7: MAGIC_LINK_ALLOWED admits listed addresses and exact domains only; unset admits no one; `*` is open sign-up", async () => {
+  const { magicLinkAdmits, magicLinkRestricted, magicLinkOpen } = await import("./magic-link");
   assert.equal(magicLinkRestricted({}), false);
-  assert.equal(magicLinkAdmits("anyone@anywhere.test", {}), true, "no list ⇒ the original open behaviour");
+  assert.equal(magicLinkAdmits("anyone@anywhere.test", {}), false, "no list ⇒ nobody: open sign-up has to be asked for");
+  assert.equal(magicLinkAdmits("anyone@anywhere.test", { MAGIC_LINK_ALLOWED: "  " }), false);
+  assert.equal(magicLinkOpen({}), false);
+  const open = { MAGIC_LINK_ALLOWED: "*" };
+  assert.equal(magicLinkOpen(open), true);
+  assert.equal(magicLinkRestricted(open), false, "`*` is not a restriction");
+  assert.equal(magicLinkAdmits("anyone@anywhere.test", open), true);
+  assert.equal(magicLinkAdmits("anyone@anywhere.test", { MAGIC_LINK_ALLOWED: "example.org, *" }), true, "`*` anywhere in the list opens it");
+  assert.equal(magicLinkAdmits("a@b.test", { MAGIC_LINK_ALLOWED: "*.example.org" }), false, "`*` is only the whole-list wildcard, not a pattern");
   const env = { MAGIC_LINK_ALLOWED: " Example.org , @charity.test, ada@partner.org ,, " };
   assert.equal(magicLinkRestricted(env), true);
   assert.equal(magicLinkAdmits("bob@example.org", env), true);

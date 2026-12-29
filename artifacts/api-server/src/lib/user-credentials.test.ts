@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 // Enable persistence on a temp dir + a fixed credential root BEFORE importing the module.
-process.env["SESSION_SECRET"] = "test-session-secret-do-not-use";
+process.env["SESSION_SECRET"] = "test-session-secret-do-not-use-padded-to-32-chars";
 process.env["USERCRED_SECRET"] = "test-usercred-root-A";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "user-creds-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;

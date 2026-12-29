@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 // Store (writeOrgConfigCollection) + sealing (config-crypto) need these before the modules load.
-process.env["SESSION_SECRET"] ??= "config-guard-test-secret";
+process.env["SESSION_SECRET"] ??= "config-guard-test-secret-padded-to-32-chars";
 process.env["OMNI_CONFIG_DIR"] = fs.mkdtempSync(path.join(os.tmpdir(), "config-guard-"));
 process.env["WEBAUTHN_RP_ID"] = "omni.test";
 process.env["WEBAUTHN_ORIGIN"] = "https://omni.test";

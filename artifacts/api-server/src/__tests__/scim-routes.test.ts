@@ -7,7 +7,7 @@ import type { Server } from "node:http";
  * HTTP coverage for the SCIM 2.0 provisioning surface. Env is set BEFORE importing the app
  * so SCIM is enabled at module load. The IdP authenticates with the SCIM bearer token.
  */
-process.env["SESSION_SECRET"] = "test-scim-routes-secret";
+process.env["SESSION_SECRET"] = "test-scim-routes-secret-padded-to-32-chars";
 process.env["NODE_ENV"] = "test";
 process.env["RATE_LIMIT_DISABLED"] = "true";
 process.env["SCIM_TOKEN"] = "idp-bearer-token-strong-01";
