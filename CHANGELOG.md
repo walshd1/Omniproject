@@ -6,17 +6,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
-Fixes from the December 2026 security audit
-([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md)), which found one
-Critical, ten High, sixteen Medium and sixteen Low issues after 0.10.0 was prepared. All of them have a
-fix here except a short list of residuals that the audit document records with their reasons.
+## [0.10.0] — 2026-12-29
 
-**Upgrade notes — action required.**
+A **security-hardening** release. It closes every remaining finding from the November 2026 security
+audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) and the
+findings of a second audit in December
+([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md): one Critical, ten
+High, sixteen Medium, sixteen Low), apart from a short list of residuals that document records with
+their reasons. It also puts the n8n gateway-authentication gate under test against a real n8n on every
+pull request, and adds one backend.
 
-- **n8n deployments: re-import your workflow.** Broker replies are now sealed under their own key
-  (`r2.` tokens, HKDF info `broker-psk/v2/reply`). A workflow imported before this change replies under
-  the request key and the gateway refuses it. Upgrade the gateway and re-import together, or set
-  `BROKER_ALLOW_LEGACY_REPLY_KEY=true` on the gateway for the changeover and remove it afterwards.
+**Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because these
+changes need operator or client action:
+
+- **n8n deployments.** Set the same `BROKER_PSK` on the gateway and on n8n, set
+  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n, and
+  **re-import** your workflow. The bundled compose files now refuse to start without `BROKER_PSK`.
+  Requests and replies are both sealed, replies under their own key (`r2.` tokens, HKDF info
+  `broker-psk/v2/reply`). If you ran a pre-release build from `next`, a workflow imported from it
+  replies under the request key and is refused: re-import, or set `BROKER_ALLOW_LEGACY_REPLY_KEY=true`
+  on the gateway for the changeover and remove it afterwards.
+- **Second-factor enrolment.** Enrolling a passkey or TOTP authenticator needs a fresh login or
+  step-up; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is now a
+  two-call WebAuthn ceremony (`POST /approvals/passkey/options`, then `POST /approvals/passkey`);
+  the old `{ credentialId, publicKeySpki }` body is rejected. Set `WEBAUTHN_RP_ID` /
+  `WEBAUTHN_ORIGIN`. Passkeys already enrolled keep working.
+- **Behind a reverse proxy.** Set `TRUST_PROXY` (the Traefik compose and the k8s manifest now do).
+  Never set it on a directly exposed port.
 - **Custom brokers under `BROKER_PSK`.** The gateway refuses a reply that is not sealed with the reply
   key, and the reference broker refuses a request that is not sealed and signed. A hand-built broker
   must seal replies as `docs/BROKER-HTTP-BINDING.md` §2a now specifies; one that can only reply in
@@ -87,7 +103,72 @@ fix here except a short list of residuals that the audit document records with t
   for one read of the shared store (up to 500 ms) so that a logout elsewhere is honoured; replicas
   re-check every `SESSION_REVOKE_RECHECK_SECONDS` (default 15).
 
+### Added
+
+- **`n8n-live`: the gateway-authentication gate is now tested against a real n8n.** A new CI job
+  (and `scripts/ci/n8n-live.sh`, runnable locally with Docker) starts the n8n service from the shipped
+  compose file, imports a generated workflow with n8n's own CLI, activates it, and drives its
+  production webhook with the real gateway client and a fixture backend
+  (`pnpm --filter @workspace/scripts run verify-n8n-live`, 23 checks): an outsider holding only the
+  URL is refused before any backend call; the gateway's probes, a read and a write run end to end with
+  sealed replies and the signed-in user's token reaching the backend; a captured request cannot be
+  replayed, altered, re-signed or delivered late. It runs against the pinned image
+  (`n8nio/n8n:1.123.111`) and an n8n 2.x image (`2.49.9`, which needs a 1 GB memory limit to start).
+  It covers the generated OpenProject workflow; the other generated workflows and the two
+  hand-maintained ones are covered by structural tests. Building it surfaced the three workflow
+  defects listed under Fixed.
+
+- **XWiki backend (#1119).** XWiki joins the catalogue as its first wiki / knowledge-base backend
+  (spaces ↔ projects, pages ↔ issues over the XWiki REST API, page revisions → history), bringing
+  the catalogue to **43 backends**. Catalogued from the public REST API documentation; not yet run
+  against a live instance.
+
+### Changed
+
+- **Dependencies and images.** Cleared the open Dependabot alerts for `semver`
+  (GHSA-rfgr-cjwv-66j6, moderate — transitive dev/build tooling) and `minimatch` (low) with pnpm
+  overrides (#1116); worked through the npm update backlog (#1114, #1115 and single bumps, including
+  `openid-client` 6.9.1 and `vite` 8.3.7); refreshed the `node:26-bookworm-slim` base-image digest
+  and the n8n image, now `1.123.111` in the compose files, the setup wizard and the Kubernetes
+  manifests alike — the version CI tests (#1088, #1111, #1130).
+- **Helm chart 0.2.0.** `appVersion` now tracks this release (it had been left at `0.6.0`, which is
+  the image tag the chart uses when `image.tag` is empty). The chart also sets `TRUST_PROXY` when its
+  Ingress is enabled and documents `BROKER_PSK` in `values.yaml`.
+
+### Documentation
+
+- **README and TECHNICAL refreshed for the current feature set (#1118).**
+
+### Fixed
+
+- **Reads through per-user-token n8n workflows reached the backend with no credential.** The gateway
+  puts `payload.userContext.token` in the payload only on writes; on a read the user's credential
+  travels once, as the forwarded `auth` (inside the seal). The generated workflows for backends that
+  act as the signed-in user (OpenProject, GitHub, GitLab, Plane, XWiki, …) call the backend with
+  `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
+  backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
+  nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
+  cleartext `Authorization` header on a sealed request (the signature does not cover it). Confirmed
+  against a real n8n (the backend received `Bearer ` with nothing after it); **re-import the
+  regenerated workflows** to pick it up.
+
+- **A verify probe could run a real action in the hand-maintained n8n workflows.** The gate accepts
+  the Configurator's `{ verify: true }` probe unsigned, which is only safe if a probe is answered with
+  a no-op. Generated workflows did that; `omniproject-core-sync.json` and
+  `omniproject-time-travel.json` had no such branch, so a probe ran the action it named and a captured
+  probe was replayable (no signature, timestamp or nonce applies to it). Every workflow now gets a
+  `Verify probe?` node directly after the gate, branching on the gate's own decision rather than a
+  second reading of the body. Found by running the workflows on a real n8n.
+
+- **Generated n8n workflows 404'd at the documented webhook URL when imported without the editor.**
+  The generated Webhook node had no `webhookId`. n8n's editor adds one on a UI import, but
+  `n8n import:workflow` and the n8n API do not, and n8n then serves the node at
+  `/webhook/<workflow id>/webhook/omniproject` instead of `/webhook/omniproject`. The generator now
+  sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
+
 ### Security
+
+**December 2026 audit** ([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md)):
 
 - **A login-flow cookie could be replayed as a session (Critical).** The cookie set by
   `/auth/oauth2/login`, `/auth/login` and step-up was sealed with the session key, and the session reader
@@ -151,92 +232,7 @@ fix here except a short list of residuals that the audit document records with t
   container is pinned by digest and throwaway `npm install`s name exact versions, both enforced by the
   workflow guard.
 
-## [0.10.0] — 2026-12-24
-
-A **security-hardening** release. It closes every remaining finding from the November 2026 security
-audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) — a second
-audit in December found more, see *Unreleased* above — puts the
-n8n gateway-authentication gate under test against a real n8n on every pull request, and adds one
-backend.
-
-**Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because three
-changes need operator or client action:
-
-- **n8n deployments.** Set the same `BROKER_PSK` on the gateway and on n8n, set
-  `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n, and
-  **re-import** your workflow. The bundled compose files now refuse to start without `BROKER_PSK`.
-- **Second-factor enrolment.** Enrolling a passkey or TOTP authenticator needs a fresh login or
-  step-up; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is now a
-  two-call WebAuthn ceremony (`POST /approvals/passkey/options`, then `POST /approvals/passkey`);
-  the old `{ credentialId, publicKeySpki }` body is rejected. Set `WEBAUTHN_RP_ID` /
-  `WEBAUTHN_ORIGIN`. Passkeys already enrolled keep working.
-- **Behind a reverse proxy.** Set `TRUST_PROXY` (the Traefik compose and the k8s manifest now do).
-  Never set it on a directly exposed port.
-
-### Added
-
-- **`n8n-live`: the gateway-authentication gate is now tested against a real n8n.** A new CI job
-  (and `scripts/ci/n8n-live.sh`, runnable locally with Docker) starts the n8n service from the shipped
-  compose file, imports a generated workflow with n8n's own CLI, activates it, and drives its
-  production webhook with the real gateway client and a fixture backend
-  (`pnpm --filter @workspace/scripts run verify-n8n-live`, 23 checks): an outsider holding only the
-  URL is refused before any backend call; the gateway's probes, a read and a write run end to end with
-  sealed replies and the signed-in user's token reaching the backend; a captured request cannot be
-  replayed, altered, re-signed or delivered late. It runs against the pinned image
-  (`n8nio/n8n:1.123.61`) and an n8n 2.x image (`2.49.9`, which needs a 1 GB memory limit to start).
-  It covers the generated OpenProject workflow; the other generated workflows and the two
-  hand-maintained ones are covered by structural tests. Building it surfaced the three workflow
-  defects listed under Fixed.
-
-- **XWiki backend (#1119).** XWiki joins the catalogue as its first wiki / knowledge-base backend
-  (spaces ↔ projects, pages ↔ issues over the XWiki REST API, page revisions → history), bringing
-  the catalogue to **43 backends**. Catalogued from the public REST API documentation; not yet run
-  against a live instance.
-
-### Changed
-
-- **Dependencies and images.** Cleared the open Dependabot alerts for `semver`
-  (GHSA-rfgr-cjwv-66j6, moderate — transitive dev/build tooling) and `minimatch` (low) with pnpm
-  overrides (#1116); worked through the npm update backlog (#1114, #1115 and single bumps, including
-  `openid-client` 6.9.1 and `vite` 8.3.7); refreshed the `node:26-bookworm-slim` base-image digest
-  and the n8n image in the Kubernetes manifests (now `1.123.107`; the compose files stay on
-  `1.123.61`, the version CI tests) (#1088, #1111).
-- **Helm chart 0.2.0.** `appVersion` now tracks this release (it had been left at `0.6.0`, which is
-  the image tag the chart uses when `image.tag` is empty). The chart also sets `TRUST_PROXY` when its
-  Ingress is enabled and documents `BROKER_PSK` in `values.yaml`.
-
-### Documentation
-
-- **README and TECHNICAL refreshed for the current feature set (#1118).**
-
-### Fixed
-
-- **Reads through per-user-token n8n workflows reached the backend with no credential.** The gateway
-  puts `payload.userContext.token` in the payload only on writes; on a read the user's credential
-  travels once, as the forwarded `auth` (inside the seal). The generated workflows for backends that
-  act as the signed-in user (OpenProject, GitHub, GitLab, Plane, XWiki, …) call the backend with
-  `Bearer {{ $json.body.payload.userContext.token }}`, so every read went out as `Bearer ` and the
-  backend answered 401. The `Gateway auth` node now presents the forwarded credential where workflow
-  nodes read it (`headers.authorization` and, when absent, `payload.userContext.token`), and ignores a
-  cleartext `Authorization` header on a sealed request (the signature does not cover it). Confirmed
-  against a real n8n (the backend received `Bearer ` with nothing after it); **re-import the
-  regenerated workflows** to pick it up.
-
-- **A verify probe could run a real action in the hand-maintained n8n workflows.** The gate accepts
-  the Configurator's `{ verify: true }` probe unsigned, which is only safe if a probe is answered with
-  a no-op. Generated workflows did that; `omniproject-core-sync.json` and
-  `omniproject-time-travel.json` had no such branch, so a probe ran the action it named and a captured
-  probe was replayable (no signature, timestamp or nonce applies to it). Every workflow now gets a
-  `Verify probe?` node directly after the gate, branching on the gate's own decision rather than a
-  second reading of the body. Found by running the workflows on a real n8n.
-
-- **Generated n8n workflows 404'd at the documented webhook URL when imported without the editor.**
-  The generated Webhook node had no `webhookId`. n8n's editor adds one on a UI import, but
-  `n8n import:workflow` and the n8n API do not, and n8n then serves the node at
-  `/webhook/<workflow id>/webhook/omniproject` instead of `/webhook/omniproject`. The generator now
-  sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
-
-### Security
+**November 2026 audit** ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)):
 
 - **n8n workflows now authenticate the gateway (audit WEBHOOK-1, High) — action required.** Every
   generated and bundled n8n workflow begins with a `Gateway auth` gate: it opens the gateway's sealed
