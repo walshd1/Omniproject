@@ -1349,9 +1349,6 @@ export function registerCapabilityStatesSanitizer(fn: CapabilityStatesSanitizer)
   capabilityStatesSanitizer = fn;
 }
 
-/** Validate a settings patch and return a NORMALIZED copy (reportingCurrency upper-cased,
- *  fxRateAsOfDate/reportingCurrency empty-string coerced to null, …) — pure, never mutates the
- *  caller's `patch` object. Throws SettingsValidationError on bad input. */
 /** `local@domain.tld` shape, checked WITHOUT a backtracking regex: the previous pattern was quadratic on a
  *  crafted recipient (`a@` + many dots + `@`), and this runs on a settings PATCH body. */
 function isPlausibleEmail(s: string): boolean {
@@ -1363,6 +1360,9 @@ function isPlausibleEmail(s: string): boolean {
   return dot > 0 && dot < domain.length - 1;
 }
 
+/** Validate a settings patch and return a NORMALIZED copy (reportingCurrency upper-cased,
+ *  fxRateAsOfDate/reportingCurrency empty-string coerced to null, …) — pure, never mutates the
+ *  caller's `patch` object. Throws SettingsValidationError on bad input. */
 export function validatePatch(rawPatch: Record<string, unknown>): Record<string, unknown> {
   // Strip prototype-pollution-dangerous OWN keys (__proto__/constructor/prototype) at every depth BEFORE
   // any field is read or persisted. Over HTTP the express.json reviver already does this, but a config-
