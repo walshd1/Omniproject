@@ -29,7 +29,7 @@ import {
   mapUserInfo,
   newOAuth2Flow,
 } from "../lib/oauth2";
-import { magicLinkEnabled, isValidEmail, mintMagicToken, verifyMagicToken, consumeMagicToken, sendMagicLink, guestPortalEnabled } from "../lib/magic-link";
+import { magicLinkEnabled, isValidEmail, mintMagicToken, verifyMagicToken, consumeMagicToken, sendMagicLink, guestPortalEnabled, magicLinkAdmits } from "../lib/magic-link";
 import { isDevMode } from "../lib/dev-mode";
 import { isDemoAuthFrom, localPasswordsAllowed } from "../lib/auth-config";
 import { isDemoAuth } from "../lib/auth-runtime";
@@ -728,6 +728,13 @@ router.post("/auth/magic/request", async (req, res) => {
   if (!magicLinkEnabled()) { res.status(404).json({ error: "Magic-link sign-in is not enabled." }); return; }
   const email = typeof (req.body as { email?: unknown })?.email === "string" ? (req.body as { email: string }).email.trim() : "";
   if (!isValidEmail(email)) { res.status(400).json({ error: "Enter a valid email address." }); return; }
+  // A mailbox outside MAGIC_LINK_ALLOWED gets the same answer and no email, so the reply says nothing
+  // about who is on the list.
+  if (!magicLinkAdmits(email)) {
+    recordRequestAudit(req, { category: "request", action: "auth.magic.request", write: true, result: "error", status: 403, meta: { reason: "not-allowed" } });
+    res.json({ ok: true });
+    return;
+  }
   const returnTo = safeLocalPath((req.body as { returnTo?: unknown })?.returnTo);
   const token = mintMagicToken(email, Date.now());
   const link = `${baseUrl(req)}/api/auth/magic/verify?token=${encodeURIComponent(token)}&returnTo=${encodeURIComponent(returnTo)}`;
@@ -745,6 +752,8 @@ router.get("/auth/magic/verify", async (req, res) => {
   // magic link needs passwordless sign-in to be enabled (which is off whenever real SSO is configured).
   const allowed = verdict.purpose === "guest" ? guestPortalEnabled() : magicLinkEnabled();
   if (!allowed) { res.status(404).send("This sign-in link is not enabled."); return; }
+  // Checked again here: a link minted before the list was tightened must not outlive it.
+  if (verdict.purpose !== "guest" && !magicLinkAdmits(verdict.email)) { res.status(403).send("This mailbox is not permitted to sign in."); return; }
   if (!(await consumeMagicToken(verdict.jti, verdict.exp))) { res.status(400).send("This sign-in link has already been used."); return; }
   const travel = await travelCheck(verdict.email, verdict.email, req.ip);
   // A guest invite mints a CONFINED session: the `guest` marker drops the principal to the guest role +

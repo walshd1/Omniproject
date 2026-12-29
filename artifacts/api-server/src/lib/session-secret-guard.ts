@@ -1,4 +1,4 @@
-import { productionSignals } from "./dev-mode-guard";
+import { devModeActive, productionSignals } from "./dev-mode-guard";
 import { isProductionEnv } from "./node-env";
 
 /**
@@ -55,7 +55,7 @@ export function evaluateSessionSecret(env: Env): SessionSecretResult {
  * passed the production check even though the value is in the public git history (security audit). A
  * secret carrying any of these giveaway markers is, by construction, not a real secret.
  */
-function isKnownPlaceholderSecret(secret: string): boolean {
+export function isKnownPlaceholderSecret(secret: string): boolean {
   const v = secret.toLowerCase();
   return ["insecure", "change-me", "changeme", "change_me", "change-in-production", "not-a-secret", "notasecret", "placeholder", "dev-only", "loadtest", "example-secret"].some((m) => v.includes(m));
 }
@@ -77,7 +77,11 @@ function isKnownPlaceholderSecret(secret: string): boolean {
 export function assertSessionSecretForLocalPrincipals(hasLocalPrincipals: boolean, env: Env = process.env): void {
   if (!hasLocalPrincipals) return;
   const fromEnv = env["SESSION_SECRET"]?.trim();
-  const weak = !fromEnv || fromEnv === DEV_SESSION_SECRET;
+  // The same notion of "not a real secret" as the import-time guard. This check used to compare against
+  // the one built-in default only, so a deployment with local accounts and a DIFFERENT committed
+  // placeholder (the dev or load-test compose value) passed it (security audit SECRET-2). A declared
+  // development instance keeps its convenience default.
+  const weak = !fromEnv || fromEnv === DEV_SESSION_SECRET || (isKnownPlaceholderSecret(fromEnv) && !devModeActive(env));
   if (!weak) return;
   throw new Error(
     "SESSION_SECRET must be set to a strong, non-default value: this instance has native local accounts " +
@@ -86,6 +90,10 @@ export function assertSessionSecretForLocalPrincipals(hasLocalPrincipals: boolea
       "(e.g. `openssl rand -hex 32`), set SESSION_SECRET, and restart.",
   );
 }
+
+/** Below this many characters a `SESSION_SECRET` is reported by the security self-check. `openssl rand
+ *  -hex 32`, the value every guide gives, is 64. */
+export const SESSION_SECRET_MIN_LENGTH = 32;
 
 /** Boot hook: evaluate the guard and throw (refuse to boot) when it fails. */
 export function resolveSessionSecret(env: Env = process.env): string {

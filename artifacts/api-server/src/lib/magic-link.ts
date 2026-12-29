@@ -30,6 +30,42 @@ export function magicLinkEnabled(): boolean {
   return isTruthy(process.env["MAGIC_LINK_ENABLED"]) && !isOidcConfigured && !isSamlConfigured();
 }
 
+/** The parsed `MAGIC_LINK_ALLOWED` list: whole addresses and domains, lower-cased. Empty ⇒ no list set. */
+function allowList(env: Record<string, string | undefined>): { emails: Set<string>; domains: Set<string> } {
+  const emails = new Set<string>();
+  const domains = new Set<string>();
+  for (const raw of (env["MAGIC_LINK_ALLOWED"] ?? "").split(",")) {
+    const entry = raw.trim().toLowerCase();
+    if (!entry) continue;
+    const at = entry.lastIndexOf("@");
+    if (at > 0) emails.add(entry);
+    else domains.add(at === 0 ? entry.slice(1) : entry);
+  }
+  return { emails, domains };
+}
+
+/** Whether a `MAGIC_LINK_ALLOWED` list is configured at all. */
+export function magicLinkRestricted(env: Record<string, string | undefined> = process.env): boolean {
+  const { emails, domains } = allowList(env);
+  return emails.size + domains.size > 0;
+}
+
+/**
+ * May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses
+ * (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different
+ * domain). Unset, every mailbox is admitted at the default role, which is the original behaviour and is
+ * reported by the security self-check (security audit AUTHN-7). Guest invites are not sign-in requests
+ * and are not subject to this list: an invite is addressed by a manager to one mailbox.
+ */
+export function magicLinkAdmits(email: string, env: Record<string, string | undefined> = process.env): boolean {
+  const { emails, domains } = allowList(env);
+  if (emails.size + domains.size === 0) return true;
+  const address = email.trim().toLowerCase();
+  if (emails.has(address)) return true;
+  const at = address.lastIndexOf("@");
+  return at > 0 && domains.has(address.slice(at + 1));
+}
+
 /** A lightweight, dependency-free email shape check (not RFC-exhaustive) bounded to 254 chars. Uses the
  *  linear {@link isEmailShape} — the old inline regex was polynomial-backtracking (CWE-1333). */
 export function isValidEmail(email: string): boolean {
