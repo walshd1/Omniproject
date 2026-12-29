@@ -137,8 +137,13 @@ are dropped (so nothing sensitive is on the wire in cleartext):
 - **Key derivation — two on-wire versions:**
   - `p2.` (current): `key = HKDF-SHA256(BROKER_PSK, salt="omniproject/hkdf/v1", info="broker-psk/v2")` — a domain-separated key that can't collide with any other use of the same secret.
   - `p1.` (legacy): `key = SHA-256(BROKER_PSK)`. Still **accepted** for decrypt; nothing seals `p1.` any more.
-- **Reply the same way:** encrypt your `{ success, data, message }` response with
-  the current scheme and return `{ "v": 2, "enc": "p2.…" }`. A bad/missing key MUST
+- **Reply under the REPLY key:** encrypt your `{ success, data, message }` response with the same
+  AES-256-GCM layout but a **separately derived key and prefix**, and return `{ "v": 2, "enc": "r2.…" }`:
+  `replyKey = HKDF-SHA256(BROKER_PSK, salt="omniproject/hkdf/v1", info="broker-psk/v2/reply")`.
+  The gateway opens a reply **only** under this key, so a sealed request can never be played back as a
+  reply (with one key for both directions it opened, and carried the caller's token). A reply sealed
+  `p2.` under the request key is refused; `BROKER_ALLOW_LEGACY_REPLY_KEY=true` on the gateway accepts
+  it while a broker or imported workflow is being updated — a transitional switch, not a mode to run in. A bad/missing key MUST
   fail the GCM auth tag → return **400** (never a silent plaintext passthrough).
 - The reference sidecar implements both ends (`broker/reference-sidecar.ts`,
   helpers in `lib/broker-psk.ts`), proven by `broker/psk-wire.test.ts`.
@@ -239,9 +244,9 @@ key when the request was bound, else the static broker key), set:
 The gateway **verifies-when-present** and rejects a bad/stale signature as a broker error; an
 unsigned reply is accepted unless `BROKER_REQUIRE_RESP_SIG` is set on the gateway.
 
-**Under `BROKER_PSK` the reply MUST be sealed** (`{ "v": 1, "enc": "<token>" }`, the same envelope as the
-request). The gateway rejects a 2xx reply that is plaintext, that does not open, or that opens to a
-request-shaped object (its own request played back). `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the gateway
+**Under `BROKER_PSK` the reply MUST be sealed with the reply key** (`{ "v": 2, "enc": "r2.…" }`, §2a). The
+gateway rejects a 2xx reply that is plaintext, that does not open, or that is sealed under the request
+key (which includes its own request played back). `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the gateway
 restores the old leniency for a broker that cannot seal yet. A broker **MUST NOT** store or return the
 request's transport fields (`payload.userContext`, `payload.origin`, `auth`, `__bind`) as record data;
 the gateway strips `userContext` and `__bind` from whatever comes back. Reference:

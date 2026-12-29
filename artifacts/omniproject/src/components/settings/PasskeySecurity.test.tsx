@@ -115,4 +115,20 @@ describe("PasskeySecurity", () => {
     await waitFor(() => expect(enrol).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByTestId("reauth-prompt")).not.toBeInTheDocument());
   });
+
+  it("creates a new set of recovery codes after proving an existing factor", async () => {
+    authState = { authenticated: true, user: { sub: "local:1" }, strongAuth: false, local: true };
+    vi.spyOn(passkey, "passkeySupported").mockReturnValue(true);
+    const regen = vi.spyOn(reauth, "regenerateRecoveryCodes")
+      .mockRejectedValueOnce(new reauth.ReauthRequiredError("factor"))
+      .mockResolvedValueOnce(["new1-new1-new1-new1"]);
+    vi.spyOn(reauth, "proveFactorWithCode").mockResolvedValue(undefined);
+    renderWithProviders(<PasskeySecurity />, { client: client() });
+    fireEvent.click(screen.getByTestId("passkey-new-codes"));
+    expect(await screen.findByTestId("reauth-factor")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Authenticator or recovery code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByTestId("passkey-recovery-codes")).toHaveTextContent("new1-new1-new1-new1");
+    expect(regen).toHaveBeenCalledTimes(2);
+  });
 });

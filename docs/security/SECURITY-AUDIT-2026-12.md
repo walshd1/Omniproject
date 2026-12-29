@@ -12,7 +12,7 @@ proofs of concept are local scripts that assert the flaw against this code.
 
 ## Headline
 
-**1 Critical, 10 High, 16 Medium, about 20 Low.** Several are gaps in the November fixes
+**1 Critical, 10 High, 16 Medium, about 20 Low.** The Critical and all ten Highs are fixed in this change. Several are gaps in the November fixes
 (RESTORE-1, H1, WEBHOOK-1, TRUST_PROXY), and one (BRK-6) is a defect in the n8n gate that the
 November follow-up shipped and reported as verified. The statement in the 0.10.0 changelog draft that
 every audit finding was closed did not survive this round.
@@ -35,7 +35,8 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 | F1 | Room ids are validated against a fixed grammar; comment and attachment lookups match the exact room. | `lib/room-scope-grammar.test.ts` |
 | BRK-1 | Transport fields (`userContext`, `origin`, `auth`, `__bind`) are stripped before a backend sees the payload, and `userContext`/`__bind` from anything a backend returns. | `broker/broker-wire-hardening.test.ts` |
 | BRK-2 | A broker holding a key refuses unsealed and unsigned requests; a sealed request's action and credential come only from inside the seal. | `broker/broker-wire-hardening.test.ts` |
-| BRK-3 | Under PSK the gateway accepts only a reply that is sealed, opens, and is not request-shaped. | `broker/broker-wire-hardening.test.ts` |
+| BRK-3 | Under PSK the gateway accepts only a sealed reply that opens. Replies are sealed under their own key (`r2.`, HKDF info `broker-psk/v2/reply`), so a request can never be played back as a reply. Maintainer decision: separate key, accepting the wire-format change. | `broker/broker-wire-hardening.test.ts`, `lib/broker-psk.test.ts`, `broker/n8n-gateway-auth.test.ts` |
+| AUTHN-2 | Once an account has a factor, adding another needs an existing factor or a single-use recovery code; the first passkey now issues recovery codes, shown once. Maintainer decision: password alone is not enough; recovery is by single-use code. | `__tests__/factor-addition.test.ts` |
 | BRK-4 | An upload ticket reserves its storage key for the room and caller; recording consumes the reservation. | `__tests__/attachments-routes.test.ts` |
 | BRK-5 | A malformed percent-escape is a 400; the sidecar's server wrapper cannot be crashed by a handler error; `ATTACHMENTS_MAX_BYTES` is now read. | `services/attachments-broker/src/server.test.mjs` |
 | APPROVE-1 | The approvals inbox names the settings a held change weakens, the proposer and the time. API only: the app has no general approvals screen yet. | `lib/settings-guard.test.ts` |
@@ -47,9 +48,7 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 
 ## Still open after this change
 
-**Decisions for the maintainer.** AUTHN-2 (who may add a factor to an account that already has one, and
-what the recovery path is); the last step of BRK-3 (a direction-separated reply key, which changes the
-wire format and needs every generated workflow re-imported); SLIM-1 (whether the slim profile should bind
+**Decisions for the maintainer.** SLIM-1 (whether the slim profile should bind
 to loopback or refuse demo auth on a routable address); AUTHN-7 (a magic-link allow-list); REL-1
 (restricting the release workflow to protected tags); SECRET-2 (a `SESSION_SECRET` length floor would stop
 existing short-secret deployments from booting).
@@ -91,15 +90,20 @@ of AUTHN-4 (a per-account login limit); F3; AUTHN-6; PROXY-2; STANDALONE-1; and 
   deactivate or delete the last active admin; an existing-but-unreadable user store means "sign-in
   unavailable", never "demo".
 
-### AUTHN-2 — A password alone reaches strong authentication on an account that already has a second factor · reproduced · DECISION
+### AUTHN-2 — A password alone reaches strong authentication on an account that already has a second factor · reproduced · **FIXED**
 - **Where:** `lib/step-up.ts` (`reauthFresh`), `routes/approvals.ts`, `routes/auth.ts`.
 - **Who:** anyone who knows the first factor (the local password, or an IdP password where the IdP does
   not itself enforce MFA).
 - **Attack:** log in with the password, enrol your own passkey (the login counts as the fresh proof),
   step up with it. The session now passes the admin/PMO strong-auth gate and every step-up route. The
   November H1 fix stops a cookie thief; it does not stop a password holder.
-- **Fix direction:** once an account has any confirmed factor, adding another requires a step-up with
-  an existing factor. The decision is the recovery path for a user who has lost their only factor.
+- **Fix:** once an account has any confirmed factor, adding another requires proof of an existing
+  factor (`factorAt` on the session, stamped by a passkey or authenticator step-up). The recovery path
+  for a user who has lost their only factor is a single-use recovery code, issued with the first factor
+  and shown once; it counts as a factor proof for enrolment only, not as a step-up.
+- **Residual:** an account whose only factor was a passkey enrolled before this change has no recovery
+  codes until its owner generates a set (`POST /auth/recovery/regenerate`, after a passkey step-up).
+  An account that loses its only factor and has no codes needs an administrator to revoke its passkeys.
 
 ### AUTHZ-3 — A hijacked admin session can self-mint strong authentication · reproduced · **FIXED**
 - **Where:** `routes/users.ts` (`POST /users/:id/password`, no step-up, works on the caller's own
@@ -126,15 +130,16 @@ of AUTHN-4 (a per-account login limit); F3; AUTHN-6; PROXY-2; STANDALONE-1; and 
   sealed under a key supplied in the same request and also writes secrets; rollback restores any
   version captured before dual control was bound.
 
-### BRK-3 — The reply leg of a sealed broker hop is unauthenticated · reproduced · **FIXED** (one hardening step left as a DECISION)
+### BRK-3 — The reply leg of a sealed broker hop is unauthenticated · reproduced · **FIXED**
 - **Where:** `broker/reference-broker/index.ts`, `lib/broker-psk.ts`, `lib/backend-catalogue/src/n8n-gateway-auth.ts`.
 - **Who:** an attacker who can answer the gateway on a plaintext broker hop, without `BROKER_PSK`.
 - **Attack:** (a) a plaintext reply is accepted as backend data; (b) request and reply use the same
   key with no direction binding, so a captured sealed request played back as the reply to the
   attacker's own read is opened by the gateway and returned as data — including the victim's forwarded
   IdP bearer token; (c) a sealed reply that fails to open is reported as a successful write.
-- **Fix direction:** with a key set, require a sealed reply that opens; derive a separate reply key;
-  refuse an opened reply carrying `auth`. This changes the wire format (workflows must be re-imported).
+- **Fix:** with a key set, the gateway requires a sealed reply that opens, and replies are sealed under
+  a separately derived key with their own token prefix. This changes the wire format: workflows must be
+  re-imported (`BROKER_ALLOW_LEGACY_REPLY_KEY=true` covers the changeover).
 
 ### BRK-2 — OmniStore and every `processBrokerCall` transport accept unauthenticated callers; a cleartext header overrides the signed action · reproduced · **FIXED**
 - **Where:** `broker/reference-broker-blueprint.ts`, used by `broker/omnistore/server.ts`, `broker/reference-sidecar.ts`, `broker/templates/*`.

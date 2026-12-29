@@ -13,11 +13,22 @@ lists what is still open and which fixes are waiting on a maintainer decision.
 
 **Upgrade notes — action required.**
 
-- **Custom brokers under `BROKER_PSK`.** The gateway now refuses a reply that is not sealed, and the
-  reference broker refuses a request that is not sealed and signed. The generated n8n workflows already
-  comply. A hand-built broker that replies in plaintext needs `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the
-  gateway until it seals its replies; a reference-broker caller that cannot sign needs
-  `BROKER_REQUIRE_SIG=false` on the broker.
+- **n8n deployments: re-import your workflow.** Broker replies are now sealed under their own key
+  (`r2.` tokens, HKDF info `broker-psk/v2/reply`). A workflow imported before this change replies under
+  the request key and the gateway refuses it. Upgrade the gateway and re-import together, or set
+  `BROKER_ALLOW_LEGACY_REPLY_KEY=true` on the gateway for the changeover and remove it afterwards.
+- **Custom brokers under `BROKER_PSK`.** The gateway refuses a reply that is not sealed with the reply
+  key, and the reference broker refuses a request that is not sealed and signed. A hand-built broker
+  must seal replies as `docs/BROKER-HTTP-BINDING.md` §2a now specifies; one that can only reply in
+  plaintext needs `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the gateway, and a reference-broker caller that
+  cannot sign needs `BROKER_REQUIRE_SIG=false` on the broker.
+- **Adding a sign-in factor.** Once an account has a passkey or an authenticator app, adding another
+  needs one it already has (`403 { code: "factor_required" }` otherwise) — the password alone is no
+  longer enough. The way back in after losing a factor is a single-use recovery code: authenticator
+  enrolment already issued them, and the account's **first passkey now returns ten as well, shown
+  once**. Accounts that enrolled a passkey before this release have none: use **New recovery codes** in
+  Settings (or `POST /auth/recovery/regenerate`) after confirming with the passkey. Clients must display `recoveryCodes` from
+  `POST /approvals/passkey` when present.
 - **Audit and provenance keys.** With `AUDIT_KEY` and `PROVENANCE_KEY` unset and `BROKER_PSK` set, these
   keys were derived from `BROKER_PSK`; they now derive from `SESSION_SECRET`. Audit seals written before
   the upgrade stop verifying. Set `AUDIT_KEY` to a dedicated secret going forward; to keep verifying an
@@ -53,10 +64,13 @@ lists what is still open and which fixes are waiting on a maintainer decision.
   needs. They now go through the same guard.
 - **Comments and attachments: a truncated room id read every room of its kind.** Room ids are validated
   and matched exactly.
+- **A password alone could add a second factor to an account that already had one,** then step up with
+  it. Adding a factor now needs an existing factor or a single-use recovery code.
 - **Broker wire.** The caller's bearer token is no longer passed to a backend as record data (OmniStore
   stored it in the row and returned it to every reader); a broker holding a key refuses callers that do
   not use it, and ignores cleartext action and Authorization headers on a sealed request; the gateway
-  refuses a reply that is plaintext, does not open, or is its own request played back.
+  refuses a reply that is plaintext or does not open. Replies are sealed under a separate key, so a
+  captured request can no longer be played back as a reply.
 - **Attachments.** A storage key is bound to the room and user it was issued to. One malformed URL no
   longer stops the attachments sidecar, which now also honours `ATTACHMENTS_MAX_BYTES`.
 - **Approvers can see what they are approving.** The approvals inbox names the settings a held change

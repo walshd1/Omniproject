@@ -175,6 +175,9 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | POST | `/api/auth/totp/enrol` | — | The enrolment isn't active until /auth/totp/confirm proves a code, so a half-finished enrol can't lock a user out. |
 | POST | `/api/auth/totp/confirm` | — | hand back the one-time recovery codes (shown once), and step the session up. |
 | POST | `/api/auth/totp/step-up` | — | a TOTP code's step must exceed the last consumed one, so it can't be re-used inside its ~90s window. |
+| GET | `/api/auth/recovery/status` | — | GET /auth/recovery/status — how many unused codes remain, and whether the account has a factor at all. |
+| POST | `/api/auth/recovery/verify` | — | POST /auth/recovery/verify — spend one recovery code to prove a factor. |
+| POST | `/api/auth/recovery/regenerate` | — | fresh factor proof (so a password holder cannot mint themselves a way in). |
 | POST | `/api/auth/totp/disable` | — | live session can't silently strip the second factor. |
 | GET | `/api/auth/sessions` | — | GET /auth/sessions — the caller's own active sessions, the current one flagged. |
 | POST | `/api/auth/sessions/revoke` | — | so this browser's cookies are cleared too. |

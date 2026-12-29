@@ -243,7 +243,7 @@ export const BINDING_ACTION_NAMES: readonly string[] = Object.keys(BINDING_ACTIO
  * signatures (so signing would buy nothing) and warn — a safety net when an operator points the
  * gateway at a broker that hasn't implemented the v2 seam. A broker that omits it reads as v1-only.
  */
-export const BROKER_PROTOCOL_SUPPORT = { psk: ["p1", "p2"], sig: ["v2"], resp: ["v2"] } as const;
+export const BROKER_PROTOCOL_SUPPORT = { psk: ["p1", "p2"], reply: ["r2"], sig: ["v2"], resp: ["v2"] } as const;
 
 /** Route one binding action to the backend via the registry. The backend is
  *  injected so every transport template reuses this unchanged. */

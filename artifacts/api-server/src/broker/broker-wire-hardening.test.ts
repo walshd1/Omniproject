@@ -13,7 +13,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { processBrokerCall, backend, type BrokerBackend } from "./reference-broker-blueprint";
 import { signBrokerRequest, __resetBrokerHmac, type CanonicalRequest } from "../lib/broker-hmac";
-import { sealPayload } from "../lib/broker-psk";
+import { sealPayload, sealReply } from "../lib/broker-psk";
 import { updateSettings } from "../lib/settings";
 import type { ActorContext } from "./types";
 
@@ -136,7 +136,7 @@ async function gatewayAgainst(reply: (requestBody: string) => string): Promise<(
 
 test("BRK-3: under PSK a sealed reply that opens is accepted", async () => {
   process.env["BROKER_PSK"] = PSK;
-  const call = await gatewayAgainst(() => JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify({ success: true, data: [{ id: "p1", name: "P" }] })) }));
+  const call = await gatewayAgainst(() => JSON.stringify({ v: 1, enc: sealReply(JSON.stringify({ success: true, data: [{ id: "p1", name: "P" }] })) }));
   assert.deepEqual(await call(), [{ id: "p1", name: "P" }]);
 });
 
@@ -150,15 +150,41 @@ test("BRK-3: a plaintext reply is refused, not treated as backend data", async (
 test("BRK-3: a sealed reply that does not open is an error, not an empty success", async () => {
   process.env["BROKER_PSK"] = PSK;
   const { BrokerError } = await import("./types");
-  const call = await gatewayAgainst(() => { const t = sealPayload(JSON.stringify({ success: true, data: [] })); return JSON.stringify({ v: 1, enc: t.slice(0, -6) + "AAAAAA" }); });
+  const call = await gatewayAgainst(() => { const t = sealReply(JSON.stringify({ success: true, data: [] })); return JSON.stringify({ v: 1, enc: t.slice(0, -6) + "AAAAAA" }); });
   await assert.rejects(call, (e: unknown) => e instanceof BrokerError && /could not be opened/.test(e.message));
 });
 
 test("BRK-3: the gateway's own sealed request played back as the reply is refused (no token reflection)", async () => {
   process.env["BROKER_PSK"] = PSK;
   const { BrokerError } = await import("./types");
-  const call = await gatewayAgainst((requestBody) => requestBody); // echo: opens under the same key
-  await assert.rejects(call, (e: unknown) => e instanceof BrokerError && /not a reply/.test(e.message) && !e.message.includes("SECRET-USER-TOKEN"));
+  const call = await gatewayAgainst((requestBody) => requestBody); // echo of the gateway's own sealed request
+  // The request is sealed under the request key; the gateway opens replies only under the reply key.
+  await assert.rejects(call, (e: unknown) => e instanceof BrokerError && /sealed with the request key/.test(e.message) && !e.message.includes("SECRET-USER-TOKEN"));
+});
+
+test("BRK-3: a reply sealed under the REQUEST key is refused; the transitional flag accepts it but still refuses a reflected request", async () => {
+  process.env["BROKER_PSK"] = PSK;
+  const { BrokerError } = await import("./types");
+  const legacyReply = () => JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify({ success: true, data: [{ id: "p1", name: "P" }] })) });
+  await assert.rejects(await gatewayAgainst(legacyReply), (e: unknown) => e instanceof BrokerError && /sealed with the request key/.test(e.message));
+  process.env["BROKER_ALLOW_LEGACY_REPLY_KEY"] = "true";
+  try {
+    assert.deepEqual(await (await gatewayAgainst(legacyReply))(), [{ id: "p1", name: "P" }]);
+    await assert.rejects(await gatewayAgainst((requestBody) => requestBody), (e: unknown) => e instanceof BrokerError && /not a reply/.test(e.message));
+  } finally { delete process.env["BROKER_ALLOW_LEGACY_REPLY_KEY"]; }
+});
+
+test("BRK-3: the two directions use different keys — neither opener accepts the other's token", async () => {
+  process.env["BROKER_PSK"] = PSK;
+  const { openPayload, openReply } = await import("../lib/broker-psk");
+  const request = sealPayload("to the broker"), reply = sealReply("to the gateway");
+  assert.equal(openPayload(request), "to the broker");
+  assert.equal(openReply(reply), "to the gateway");
+  assert.equal(openReply(request), null);
+  assert.equal(openPayload(reply), null);
+  // Same ciphertext body under the other prefix still fails: it is the KEY that differs, not just the label.
+  assert.equal(openReply("r2." + request.slice(3)), null);
+  assert.equal(openPayload("p2." + reply.slice(3)), null);
 });
 
 test("BRK-3: BROKER_ALLOW_PLAINTEXT_REPLY restores the old leniency for a broker that cannot seal replies", async () => {

@@ -58,8 +58,10 @@ Webhook → Gateway auth → Authentic? ─ true ─→ Verify probe? ─ false 
   token of its own, as `payload.userContext.token` — so
   `Bearer {{ $json.body.payload.userContext.token }}` works on reads as well as writes. A cleartext
   `Authorization` header on a sealed request is never used: the signature does not cover it.
-- **Seal reply** encrypts the workflow's answer under the same key, so the gateway knows the reply
-  came from a key holder.
+- **Seal reply** encrypts the workflow's answer under the **reply key** (derived from the same
+  `BROKER_PSK`, but distinct from the request key; token prefix `r2.`), so the gateway knows the reply
+  came from a key holder and a captured request can never be played back as a reply. A workflow imported
+  before this change replies under the request key and is refused: **re-import it**.
 - The nodes are added by `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) and the
   wire format is `docs/BROKER-HTTP-BINDING.md` §2a/§2b. A CI test fails if any shipped workflow can
   reach a backend node without passing through them.

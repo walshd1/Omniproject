@@ -5,7 +5,7 @@ import nodeCrypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { generateWorkflow, getBackend, withGatewayAuth, GATEWAY_AUTH_NODE, SEAL_REPLY_NODE, GATEWAY_AUTH_MAX_NONCES } from "@workspace/backend-catalogue";
 import { updateSettings } from "../lib/settings";
-import { openPayload, sealPayload } from "../lib/broker-psk";
+import { openReply, sealPayload, sealReply } from "../lib/broker-psk";
 import { signBrokerRequest } from "../lib/broker-hmac";
 import type { ActorContext } from "./types";
 
@@ -121,7 +121,7 @@ async function captureGatewayRequestAs(actor: ActorContext): Promise<{ body: str
     req.on("end", () => {
       captured = { body: raw, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) };
       // Reply the way a conformant broker does under PSK — sealed. The gateway refuses a plaintext reply.
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify({ success: true, data: [] })) }));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 1, enc: sealReply(JSON.stringify({ success: true, data: [] })) }));
     });
   });
   await new Promise<void>((r) => tap.listen(0, () => r()));
@@ -163,7 +163,7 @@ test("a write is served too, and its reply is sealed on the way back", async () 
   const [replyOnWire] = runCode(SEAL_JS, backendReply, { [GATEWAY_AUTH_NODE]: { omniAuth: { ok: true, sealed: true } } });
   assert.deepEqual(Object.keys(replyOnWire!), ["v", "enc"]);
   assert.ok(!JSON.stringify(replyOnWire).includes("Ship it"), "reply body is ciphertext");
-  assert.deepEqual(JSON.parse(openPayload(replyOnWire!["enc"] as string)!), backendReply, "…that the gateway's own opener accepts");
+  assert.deepEqual(JSON.parse(openReply(replyOnWire!["enc"] as string)!), backendReply, "…that the gateway's own opener accepts");
 
   const project = await (await broker()).createProject(USER, { name: "Ship it" } as never);
   assert.equal((project as unknown as Json)["id"], "proj-9");
@@ -239,7 +239,7 @@ test("the probe flag is the gate's alone: only a real probe carries it, and a si
     const r = await post({ v: 1, enc: sealPayload(JSON.stringify(envelope)) }, { "x-omniproject-enc": "p2" });
     assert.equal(r.status, 200);
     assert.equal(seen.at(-1)!.auth["probe"], true);
-    assert.deepEqual(JSON.parse(openPayload(r.json["enc"] as string)!), { success: true, data: { action: "delete_issue", verified: true }, message: "verify ok" });
+    assert.deepEqual(JSON.parse(openReply(r.json["enc"] as string)!), { success: true, data: { action: "delete_issue", verified: true }, message: "verify ok" });
   }
   assert.equal(backendCalls, 1, "still only the one signed call");
 

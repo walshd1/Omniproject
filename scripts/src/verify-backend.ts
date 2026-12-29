@@ -33,7 +33,7 @@ import crypto from "node:crypto";
 import { REPO_ROOT } from "./lib/repo-root";
 import { evalTemplate, type TemplateContext } from "./lib/n8n-template";
 import { green, red, bold, dim } from "./lib/ansi";
-import { pskEnabled, sealPayload, openPayload } from "../../artifacts/api-server/src/lib/broker-psk";
+import { pskEnabled, sealPayload, openReply } from "../../artifacts/api-server/src/lib/broker-psk";
 import { signBrokerRequest } from "../../artifacts/api-server/src/lib/broker-hmac";
 
 export interface ActionMapping {
@@ -197,7 +197,7 @@ async function runWebhook(
   // A sealed request gets a sealed reply: open it so the checks see the plain { success, data } envelope.
   const enc = sealed && parsed && typeof parsed === "object" ? (parsed as { enc?: unknown }).enc : undefined;
   if (typeof enc === "string") {
-    const opened = openPayload(enc);
+    const opened = openReply(enc);
     try { parsed = opened ? JSON.parse(opened) : null; } catch { parsed = null; }
   }
   return { status: r.status, body: parsed };

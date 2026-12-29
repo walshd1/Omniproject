@@ -100,3 +100,20 @@ test("open is total — returns null on non-sealed / short input instead of thro
 test("seal throws when no key is configured (fail loud, never plaintext-by-accident)", () => {
   withPsk(undefined, () => assert.throws(() => sealPayload("x"), /BROKER_PSK is not set/));
 });
+
+test("reply direction: r2. tokens under their own key; the two directions never open each other", async () => {
+  const { sealReply, openReply, isRequestDirectionToken } = await import("./broker-psk");
+  withPsk("a-shared-broker-key", () => {
+    const reply = sealReply("from the broker");
+    assert.ok(reply.startsWith("r2."));
+    assert.equal(openReply(reply), "from the broker");
+    assert.equal(openPayload(reply), null, "the request opener rejects a reply token");
+    const request = sealPayload("from the gateway");
+    assert.equal(openReply(request), null, "the reply opener rejects a request token");
+    assert.equal(openReply("r2." + request.slice(PSK_PREFIX.length)), null, "relabelling does not help: the key differs");
+    assert.equal(isRequestDirectionToken(request), true);
+    assert.equal(isRequestDirectionToken(reply), false);
+    assert.equal(openReply(""), null);
+  });
+  withPsk(undefined, () => assert.throws(() => sealReply("x"), /BROKER_PSK is not set/));
+});

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "../../lib/auth";
 import { passkeySupported, enrolPasskey, passkeyStepUp } from "../../lib/passkey";
-import { ReauthRequiredError, type ReauthMethod } from "../../lib/reauth";
+import { ReauthRequiredError, regenerateRecoveryCodes, type ReauthMethod } from "../../lib/reauth";
 import { ReauthPrompt } from "./ReauthPrompt";
 
 /**
@@ -20,7 +20,9 @@ export function PasskeySecurity() {
   const { data: auth } = useAuth();
   const qc = useQueryClient();
   const { toast } = useToast();
-  const [busy, setBusy] = useState<"enrol" | "stepup" | null>(null);
+  const [busy, setBusy] = useState<"enrol" | "stepup" | "codes" | null>(null);
+  // Which action the re-auth prompt is guarding, so it retries the right one.
+  const [retry, setRetry] = useState<"enrol" | "codes">("enrol");
   // Set when the gateway wants a fresh proof of identity before it will enrol a factor (lib/reauth).
   const [reauth, setReauth] = useState<ReauthMethod | null>(null);
   // The recovery codes that came back with the account's first factor — shown once, then dropped.
@@ -39,8 +41,22 @@ export function PasskeySecurity() {
       toast({ title: "PASSKEY ENROLLED", description: "You can now step up to strong auth with it." });
     } catch (e) {
       // Not a failure: the session just has to prove who it is first — show the prompt, then retry.
-      if (e instanceof ReauthRequiredError) { setReauth(e.method); return; }
+      if (e instanceof ReauthRequiredError) { setRetry("enrol"); setReauth(e.method); return; }
       toast({ title: "ENROLMENT FAILED", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+    } finally { setBusy(null); }
+  };
+
+  // A fresh set of recovery codes (replacing the old one) — for an account that has used some, or that
+  // enrolled its passkey before recovery codes were issued with it.
+  const newCodes = async (): Promise<void> => {
+    if (busy) return;
+    setBusy("codes");
+    try {
+      setRecoveryCodes(await regenerateRecoveryCodes());
+      setReauth(null);
+    } catch (e) {
+      if (e instanceof ReauthRequiredError) { setRetry("codes"); setReauth(e.method); return; }
+      toast({ title: "COULD NOT CREATE CODES", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
     } finally { setBusy(null); }
   };
 
@@ -91,13 +107,16 @@ export function PasskeySecurity() {
             <Button type="button" onClick={() => setRecoveryCodes([])}>I&apos;ve saved them</Button>
           </div>
         )}
-        {reauth && <ReauthPrompt method={reauth} onDone={() => { setReauth(null); void enrol(); }} onCancel={() => setReauth(null)} />}
+        {reauth && <ReauthPrompt method={reauth} onDone={() => { setReauth(null); void (retry === "codes" ? newCodes() : enrol()); }} onCancel={() => setReauth(null)} />}
         <div className="flex gap-2">
           <Button type="button" variant="outline" disabled={!supported || busy !== null} onClick={() => void enrol()} data-testid="passkey-enrol">
             {busy === "enrol" ? "…" : "Enrol a passkey"}
           </Button>
           <Button type="button" disabled={!supported || busy !== null || auth.strongAuth} onClick={() => void stepUp()} data-testid="passkey-stepup">
             {busy === "stepup" ? "…" : "Step up with passkey"}
+          </Button>
+          <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => void newCodes()} data-testid="passkey-new-codes">
+            {busy === "codes" ? "…" : "New recovery codes"}
           </Button>
         </div>
       </CardContent>

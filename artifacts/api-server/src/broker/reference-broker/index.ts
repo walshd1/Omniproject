@@ -37,7 +37,7 @@ import {
 import { GATEWAY_ORIGIN, REQUEST_HEADERS, type BrokerEnvelope } from "../contract";
 import { addUpstreamMs } from "../../lib/request-timing";
 import { assertEgressAllowed } from "../../lib/egress";
-import { pskEnabled, sealPayload, openPayload, PSK_HEADER, PSK_PREFIX } from "../../lib/broker-psk";
+import { pskEnabled, sealPayload, openPayload, openReply, isRequestDirectionToken, PSK_HEADER, PSK_PREFIX } from "../../lib/broker-psk";
 import { signBrokerRequest, verifyBrokerResponse, type CanonicalRequest } from "../../lib/broker-hmac";
 import { currentVersion } from "../../lib/key-registry";
 import { isTruthy } from "../../lib/env-config";
@@ -312,6 +312,19 @@ function stripTransportContext(v: unknown, depth: number): void {
   for (const child of Object.values(o)) stripTransportContext(child, depth + 1);
 }
 
+/**
+ * Open a sealed broker reply. A reply is sealed under the REPLY-direction key (`r2.`), which nothing the
+ * gateway sends is ever sealed under — so a sealed request played back as the reply cannot open.
+ * Returns the plaintext, null when it does not open, or `"request-key"` for a token sealed in the request
+ * direction: a broker (or imported workflow) from before the reply key. `BROKER_ALLOW_LEGACY_REPLY_KEY=true`
+ * accepts those during a rolling upgrade; the caller then falls back to refusing request-shaped bodies.
+ */
+function openSealedReply(enc: string): string | null | "request-key" {
+  if (!isRequestDirectionToken(enc)) return openReply(enc);
+  if (!isTruthy(process.env["BROKER_ALLOW_LEGACY_REPLY_KEY"])) return "request-key";
+  return openPayload(enc);
+}
+
 /** True for a value shaped like a gateway REQUEST envelope (never a legitimate reply): it carries the
  *  forwarded credential or session binding, or an action + payload with no `success` verdict. */
 function looksLikeRequestEnvelope(v: unknown): boolean {
@@ -376,15 +389,18 @@ async function unwrapResponse<T>(
     if (psk) {
       const enc = json && typeof json === "object" ? (json as { enc?: unknown }).enc : undefined;
       if (typeof enc === "string") {
-        const opened = openPayload(enc);
+        const opened = openSealedReply(enc);
+        if (opened === "request-key") {
+          audit("error", res.status, { reply: "sealed with the request key" });
+          throw new BrokerError("unavailable", "broker reply was sealed with the request key (re-import the workflow, or update the broker to seal replies with the reply key)");
+        }
         if (opened === null) {
           audit("error", res.status, { reply: "sealed reply did not open" });
           throw new BrokerError("unavailable", "broker reply could not be opened");
         }
         try { json = safeParseJson(opened); } catch { json = null; }
-        // The request and the reply are sealed under the same key, so a captured sealed REQUEST replayed
-        // as the reply opens too — and it carries the original caller's bearer token. A reply is never
-        // request-shaped; refuse one that is rather than hand it back as data.
+        // Only reachable for a request-shaped body under the transitional BROKER_ALLOW_LEGACY_REPLY_KEY
+        // (one key, both directions): a reply is never request-shaped; refuse one that is.
         if (looksLikeRequestEnvelope(json)) {
           audit("error", res.status, { reply: "request envelope reflected as reply" });
           throw new BrokerError("unavailable", "broker reply was not a reply");
@@ -594,7 +610,8 @@ export async function probeVerifiableActions(
       });
       let json = (await res.json().catch(() => ({}))) as { success?: boolean; message?: string; enc?: string; data?: { verified?: boolean } };
       if (psk && typeof json.enc === "string") {
-        const opened = openPayload(json.enc);
+        const o = openSealedReply(json.enc);
+        const opened = o === "request-key" ? null : o;
         // Untrusted broker reply — prototype-safe parse (see the response path above).
         json = opened ? (safeParseJson(opened) as typeof json) : {};
       }

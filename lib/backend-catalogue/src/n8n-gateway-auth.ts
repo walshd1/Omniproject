@@ -66,7 +66,10 @@ try {
   staticVersion = Number($env.OMNI_BROKER_KEY_VERSION) || 1;
 } catch (e) { problem = problem || 'n8n is blocking environment access, so the broker key cannot be read (set N8N_BLOCK_ENV_ACCESS_IN_NODE=false)'; }
 const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
-const aesKey = () => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from('broker-psk/v2'), Buffer.from([1])]));`;
+const hkdf = (info) => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from(info), Buffer.from([1])]));
+const aesKey = () => hkdf('broker-psk/v2');
+// Replies are sealed under their OWN key, so a request can never be played back as a reply.
+const replyKey = () => hkdf('broker-psk/v2/reply');`;
 
 /** The `Gateway auth` Code node (Run Once for All Items). */
 export function gatewayAuthJs(): string {
@@ -169,7 +172,8 @@ try {
 return pass({ sub: bind ? text(bind.sub) : null });`;
 }
 
-/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways. */
+/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways.
+ *  The reply uses the reply-direction key and the `r2.` prefix (the gateway's `openReply`). */
 export function sealReplyJs(): string {
   return String.raw`// OmniProject reply sealing — GENERATED, do not edit. A sealed request gets a sealed reply.
 const reply = $input.first().json;
@@ -179,9 +183,9 @@ if (!auth.sealed) return [{ json: reply }];
 ${PREAMBLE}
 if (problem || !psk) throw new Error('cannot seal the reply: ' + (problem || 'BROKER_PSK is not set on the n8n host'));
 const iv = crypto.randomBytes(12);
-const sealer = crypto.createCipheriv('aes-256-gcm', aesKey(), iv);
+const sealer = crypto.createCipheriv('aes-256-gcm', replyKey(), iv);
 const body = Buffer.concat([sealer.update(JSON.stringify(reply), 'utf8'), sealer.final()]);
-return [{ json: { v: 2, enc: 'p2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
+return [{ json: { v: 2, enc: 'r2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────────────────────

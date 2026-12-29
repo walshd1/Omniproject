@@ -7,7 +7,7 @@ import http from "node:http";
 import { evalTemplate, stubContext } from "./lib/n8n-template";
 import { runVerification, writeEvidence, flipVerification, extractId, findCollection, type BackendManifest } from "./verify-backend";
 import { REPO_ROOT } from "./lib/repo-root";
-import { openPayload, sealPayload } from "../../artifacts/api-server/src/lib/broker-psk";
+import { openPayload, sealReply } from "../../artifacts/api-server/src/lib/broker-psk";
 import { verifyBrokerRequest } from "../../artifacts/api-server/src/lib/broker-hmac";
 
 const BACKENDS_DIR = path.join(REPO_ROOT, "lib/backend-catalogue/vendors/backends");
@@ -253,7 +253,7 @@ function mockAuthenticatedWebhook(backendId: string): Promise<{ server: http.Ser
       const data = body.verify ? { action: body.action, verified: true, backend: backendId, capabilities: {} }
         : body.action === "list_projects" ? [{ gid: "120", name: "Roadmap" }] : [];
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ v: 2, enc: sealPayload(JSON.stringify({ success: true, data, message: "ok" })) }));
+      res.end(JSON.stringify({ v: 2, enc: sealReply(JSON.stringify({ success: true, data, message: "ok" })) }));
     });
   });
   return new Promise((resolve) => {

@@ -1,6 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
-import { sealPayload } from "../../lib/broker-psk";
+import { sealReply } from "../../lib/broker-psk";
 import { signBrokerResponse } from "../../lib/broker-hmac";
 import { processBrokerCall } from "../reference-broker-blueprint";
 import { loadOmniStoreBackend } from "./backend";
@@ -57,7 +57,7 @@ export function createOmniStoreServer(opts: OmniStoreServerOptions = {}): http.S
       ).then((r) => {
         if (res.writableEnded) return;
         const text = JSON.stringify(r.body);
-        const wire = r.encrypted ? JSON.stringify({ v: 2, enc: sealPayload(text) }) : text;
+        const wire = r.encrypted ? JSON.stringify({ v: 2, enc: sealReply(text) }) : text;
         const rs = signBrokerResponse(wire, r.bind);
         res.writeHead(r.status, { "Content-Type": "application/json", "X-OmniProject-Origin": "omniproject", "X-Omni-Resp-Sig": rs.sig, "X-Omni-Resp-Ts": String(rs.ts) });
         res.end(wire);

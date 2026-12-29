@@ -67,3 +67,14 @@ export function proveFactorWithCode(code: string): Promise<void> {
     ? proveFactor("/api/auth/totp/step-up", { code: c }, "That code was not accepted.")
     : proveFactor("/api/auth/recovery/verify", { recoveryCode: c }, "That recovery code was not accepted.");
 }
+
+/** Replace the account's recovery codes with a fresh set. Resolves with the codes — the only time they are
+ *  available. Throws {@link ReauthRequiredError} (`factor`) when an existing factor must be proved first. */
+export async function regenerateRecoveryCodes(): Promise<string[]> {
+  const res = await fetch("/api/auth/recovery/regenerate", { method: "POST", credentials: "same-origin" });
+  const demand = await reauthDemand(res);
+  if (demand) throw demand;
+  const body = (await res.json().catch(() => ({}))) as { recoveryCodes?: unknown; error?: string };
+  if (!res.ok) throw new Error(body.error ?? "Could not create new recovery codes.");
+  return Array.isArray(body.recoveryCodes) ? body.recoveryCodes.filter((c): c is string => typeof c === "string") : [];
+}

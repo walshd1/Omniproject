@@ -1236,6 +1236,9 @@ Opt-in pre-shared-key (PSK) encryption for the broker hop — a *fallback below 
 | `pskEnabled` | True when an operator has opted into app-layer broker encryption. |
 | `sealPayload` | Encrypt + authenticate a string. |
 | `openPayload` | Decrypt + verify. |
+| `sealReply` | Seal a broker REPLY (broker → gateway). |
+| `openReply` | Open a broker REPLY. |
+| `isRequestDirectionToken` | True for a token sealed in the REQUEST direction (`p2.` or legacy `p1.`) — what a broker that has not been updated to the reply key still answers with. |
 
 ### `artifacts/api-server/src/lib/broker-transport.ts`
 
@@ -3381,6 +3384,18 @@ Agentic REBALANCING — the AI proposes a short, ordered list of corrective acti
 | `parseSteps` | Defensively parse the model's reply into raw steps (before catalogue validation). |
 | `proposeRebalance` | Ask the model for a rebalancing plan and return only the steps that VALIDATE against the approved tool catalogue. |
 
+### `artifacts/api-server/src/lib/recovery-codes.ts`
+
+ACCOUNT RECOVERY CODES — the way back in for someone who has lost their only sign-in factor.
+
+| Function | What it does |
+| --- | --- |
+| `accountHasFactor` | Does this account already hold a confirmed second factor (a passkey or an authenticator app)? |
+| `issueRecoveryCodes` | Mint a fresh set of recovery codes for `sub`, REPLACING any earlier set. |
+| `recoveryCodesRemaining` | How many unused recovery codes the account has, across the passkey set and the authenticator-app set. |
+| `consumeRecoveryCode` | Consume one recovery code. |
+| `clearRecoveryCodes` | Drop the account's passkey recovery codes (offboarding / "revoke this person's passkeys"). |
+
 ### `artifacts/api-server/src/lib/recovery-mode.ts`
 
 RECOVERY MODE — the data-isolation half of the local-password break-glass.
@@ -4155,6 +4170,8 @@ Step-up (re-authentication) for the highest-risk actions (security item D).
 | `reauthFresh` | Has this session PROVEN ITS IDENTITY recently enough to enrol a new second factor (passkey / TOTP)? |
 | `reauthMethodFor` | How a session that failed {@link reauthFresh} can satisfy it — tells the SPA which prompt to show. |
 | `enrolmentReauthDenial` | The denial body for a stale enrolment attempt, or null when the caller may proceed. |
+| `factorFresh` | Has this session recently proved possession of a factor the account ALREADY holds (an enrolled passkey, an authenticator code, or a recovery code)? Same window and impossible-travel rule as a step-up. |
+| `factorAdditionDenial` | The denial body for adding a factor to an account that ALREADY HAS one without proving an existing factor, or null when the caller may proceed. |
 | `requireStepUp` | Middleware: require a fresh step-up. |
 | `idpReauthEvidence` | Classify an IdP-asserted authentication time (epoch ms) against the step-up window. |
 | `stepUpEarned` | Does a provider round-trip earn step-up freshness, given what the IdP said about when the user authenticated? `fresh` always does and `stale` never does. |
