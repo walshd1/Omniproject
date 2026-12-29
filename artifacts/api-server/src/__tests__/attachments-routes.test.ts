@@ -126,3 +126,42 @@ test("DELETE by the uploader removes the pointer and drops the bytes", async () 
   assert.equal(attachments.length, 0);
   assert.equal(blobs.has(attachment.storageKey), false); // bytes dropped too
 });
+
+// ── Security audit BRK-4: a storage key belongs to the room + user it was issued to ───────────────────
+test("BRK-4: a storage key that was not issued to the caller for this room cannot be recorded, re-recorded, or deleted", async () => {
+  const { client, blobs, putDirect } = fakeSidecar();
+  _setAttachmentsSidecarForTest(client);
+  const bytes = Buffer.from("the original file", "utf8");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const record = (room: string, key: string) => post(`/attachments/${room}`, { filename: "a.txt", storageKey: key, sha256 });
+
+  const { storageKey } = (await (await post(`/attachments/${ROOM}/upload-ticket`, { filename: "a.txt", size: bytes.length })).json()) as { storageKey: string };
+  putDirect(storageKey, bytes);
+
+  // Issued for ROOM — recording it into a different room is refused, and the bytes are untouched.
+  assert.equal((await record("issue:p1:other", storageKey)).status, 409);
+  assert.equal((await record(ROOM, storageKey)).status, 201, "the rightful record works");
+  // Once recorded it cannot be recorded again (an alias whose deletion would delete the original).
+  assert.equal((await record(ROOM, storageKey)).status, 409);
+  assert.equal((await record("issue:p1:other", storageKey)).status, 409);
+
+  // A well-formed key the gateway never issued — even one naming a real, over-limit blob — is refused
+  // BEFORE the size branch that deletes the blob.
+  const foreign = "f".repeat(32);
+  putDirect(foreign, Buffer.alloc(8));
+  assert.equal((await record(ROOM, foreign)).status, 409);
+  assert.equal(blobs.has(foreign), true, "someone else's bytes were not deleted");
+  assert.equal(blobs.has(storageKey), true);
+});
+
+test("BRK-4: a record attempt before the bytes land can be retried", async () => {
+  const { client, putDirect } = fakeSidecar();
+  _setAttachmentsSidecarForTest(client);
+  const bytes = Buffer.from("late upload", "utf8");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const { storageKey } = (await (await post(`/attachments/${ROOM}/upload-ticket`, { filename: "b.txt", size: bytes.length })).json()) as { storageKey: string };
+  const body = { filename: "b.txt", storageKey, sha256 };
+  assert.equal((await post(`/attachments/${ROOM}`, body)).status, 409, "no bytes yet");
+  putDirect(storageKey, bytes);
+  assert.equal((await post(`/attachments/${ROOM}`, body)).status, 201);
+});
