@@ -193,3 +193,14 @@ test("BRK-3: BROKER_ALLOW_PLAINTEXT_REPLY restores the old leniency for a broker
   const call = await gatewayAgainst(() => JSON.stringify({ success: true, data: [{ id: "p1", name: "P" }] }));
   assert.deepEqual(await call(), [{ id: "p1", name: "P" }]);
 });
+
+test("BRK-9: a broker reply larger than BROKER_MAX_REPLY_BYTES is refused instead of buffered", async () => {
+  process.env["BROKER_PSK"] = PSK;
+  process.env["BROKER_MAX_REPLY_BYTES"] = "4096";
+  const { BrokerError } = await import("./types");
+  const sealed = (name: string) => JSON.stringify({ v: 2, enc: sealReply(JSON.stringify({ success: true, data: [{ id: "p1", name }] })) });
+  try {
+    assert.deepEqual(await (await gatewayAgainst(() => sealed("small")))(), [{ id: "p1", name: "small" }], "a reply under the limit is read as usual");
+    await assert.rejects(await gatewayAgainst(() => sealed("A".repeat(20_000))), (e: unknown) => e instanceof BrokerError && e.code === "unavailable" && /larger than the 4096-byte limit/.test(e.message));
+  } finally { delete process.env["BROKER_MAX_REPLY_BYTES"]; }
+});

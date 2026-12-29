@@ -210,6 +210,9 @@ router.get("/whiteboards/rooms/:roomId/stream", requireRole("viewer"), async (re
     res.status(429).json({ error: "too many concurrent cursor streams for this account" });
     return;
   }
+  // Same rule as the co-edit stream: a client id live under another account cannot be taken over.
+  const cidOwner = roomConnSub(roomId, cid);
+  if (cidOwner && cidOwner !== sub) { res.status(409).json({ error: "that cid belongs to another participant" }); return; }
   const stream = openSse(res, { ok: true });
   const leave = joinCollabRoom({ roomId, cid, sub, send: stream.send });
   keepAlive(stream, req, leave, 25_000, streamSessionGuard(req, stream));

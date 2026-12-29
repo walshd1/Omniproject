@@ -40,7 +40,7 @@ import { assertEgressAllowed } from "../../lib/egress";
 import { pskEnabled, sealPayload, openPayload, openReply, isRequestDirectionToken, PSK_HEADER, PSK_PREFIX } from "../../lib/broker-psk";
 import { signBrokerRequest, verifyBrokerResponse, type CanonicalRequest } from "../../lib/broker-hmac";
 import { currentVersion } from "../../lib/key-registry";
-import { isTruthy } from "../../lib/env-config";
+import { envInt, isTruthy } from "../../lib/env-config";
 import { logger } from "../../lib/logger";
 import type { SessionBind } from "../../lib/session-key";
 import { assertSafeBrokerPayload, assertSafeAuthHeader } from "../../lib/payload-guard";
@@ -334,6 +334,38 @@ function looksLikeRequestEnvelope(v: unknown): boolean {
   return !("success" in o) && typeof o["action"] === "string" && "payload" in o;
 }
 
+/** The largest broker reply the gateway will read (`BROKER_MAX_REPLY_BYTES`, default 64 MiB). */
+const maxReplyBytes = (): number => envInt("BROKER_MAX_REPLY_BYTES", 64 * 1024 * 1024, { min: 1024 });
+
+/**
+ * Read a broker response body as text, up to `limit` bytes. `res.text()` buffers whatever arrives, so
+ * a broker (or anything answering in its place) could make one ordinary read hold hundreds of megabytes
+ * in the gateway (security audit BRK-9). Past the limit the stream is cancelled and the call fails as
+ * "unavailable"; any other read failure yields "" as before, which the caller treats as an unusable reply.
+ */
+async function readReplyText(res: BrokerResponse, limit: number = maxReplyBytes()): Promise<string> {
+  const tooLarge = (): BrokerError => new BrokerError("unavailable", `broker reply is larger than the ${limit}-byte limit (BROKER_MAX_REPLY_BYTES)`);
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await res.body?.cancel().catch(() => { /* already closed */ });
+    throw tooLarge();
+  }
+  if (!res.body) return res.text().catch(() => "");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+      total += chunk.byteLength;
+      if (total > limit) throw tooLarge(); // leaving the loop cancels the stream
+      chunks.push(chunk);
+    }
+  } catch (err) {
+    if (err instanceof BrokerError) throw err;
+    return "";
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /**
  * Step 4: unwrap the upstream response into the normalized `AdapterResult`,
  * mapping non-2xx / network-level failures onto `BrokerError`, and auditing
@@ -351,14 +383,14 @@ async function unwrapResponse<T>(
       // conflict) and 404; 5xx collapses to "unavailable". The upstream body is
       // kept for server-side diagnostics (audit meta) only — it is never surfaced
       // to the client, which receives a generic, code-derived message.
-      const detail = await res.text().catch(() => "");
+      const detail = await readReplyText(res, 64 * 1024).catch(() => "");
       audit("error", res.status, detail ? { upstreamBody: detail.slice(0, 500) } : undefined);
       throw BrokerError.fromStatus(res.status);
     }
 
     // Read the raw wire bytes (so a response signature can be checked over the exact body the
     // broker signed) before parsing / decrypting.
-    const text = await res.text().catch(() => "");
+    const text = await readReplyText(res);
     // Response-signature verification (broker→gateway): when the broker signed its reply, prove it
     // came from a master-holder and wasn't tampered on the hop. Verify-when-present; a missing
     // signature is allowed unless BROKER_REQUIRE_RESP_SIG is set (the strict opt-in).

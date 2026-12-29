@@ -52,6 +52,11 @@ router.get("/collab/rooms/:roomId/stream", requireRole("contributor"), async (re
     return;
   }
 
+  // A client id already live in this room under ANOTHER account cannot be joined: joining replaces the
+  // registered connection, so it would silently cut that participant off (security audit F7).
+  const cidOwner = roomConnSub(roomId, cid);
+  if (cidOwner && cidOwner !== sub) { res.status(409).json({ error: "that cid belongs to another participant" }); return; }
+
   const stream = openSse(res, { ok: true });
   const leave = joinCollabRoom({ roomId, cid, sub, send: stream.send });
   keepAlive(stream, req, leave, 25_000, streamSessionGuard(req, stream));

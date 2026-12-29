@@ -796,7 +796,6 @@ router.post("/auth/local", async (req, res) => {
   // and "wrong password".
   const passwordOk = verifyPassword(user?.id ?? "", password);
   const ok = !!user && passwordOk;
-  const travel = user ? await travelCheck(user.id, user.email || user.id, req.ip) : {};
   if (!ok || !user) {
     await noteAuthFailure("password", userName);
     recordRequestAudit(req, { category: "request", action: "auth.local.login", write: true, result: "error", status: 401, meta: { userName } });
@@ -804,6 +803,10 @@ router.post("/auth/local", async (req, res) => {
     return;
   }
   await clearAuthFailures("password", userName);
+  // Only a SUCCESSFUL sign-in is a location for the travel check. Run before the password was known to be
+  // right, a failed guess recorded the guesser's location as the account's last sign-in, so the owner's
+  // next real sign-in looked like impossible travel (security audit AUTHN-12).
+  const travel = await travelCheck(user.id, user.email || user.id, req.ip);
   establishSession(res, {
     sub: user.id, name: user.displayName || user.userName, email: user.email || undefined,
     roles: user.groups, accessToken: "local", amr: ["pwd"], local: true, ...travel,
