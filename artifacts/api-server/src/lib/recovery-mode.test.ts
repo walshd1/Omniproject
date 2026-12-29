@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env["SESSION_SECRET"] ??= "test-session-secret-do-not-use";
+process.env["SESSION_SECRET"] ??= "test-session-secret-do-not-use-padded-to-32-chars";
 const { engageRecoveryConfigDir, recoveryConfigDir } = await import("./recovery-mode");
 
 const BASE = fs.mkdtempSync(path.join(os.tmpdir(), "recovery-mode-"));

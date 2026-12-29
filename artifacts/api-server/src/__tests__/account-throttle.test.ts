@@ -12,7 +12,7 @@ import path from "node:path";
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "acct-throttle-"));
 process.env["OMNI_CONFIG_DIR"] = DIR;
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 process.env["CSRF_DISABLED"] = "true";
 process.env["RATE_LIMIT_DISABLED"] = "false";
 process.env["AUTH_RATE_LIMIT_MAX"] = "100000";

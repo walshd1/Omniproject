@@ -12,7 +12,7 @@ import { SoftAuthenticator, enrolPasskey } from "./_webauthn";
  * session is upgraded to strong auth (so `/auth/me` reports strongAuth true). This is the mechanism that lets a
  * local password admin (amr:["pwd"], not strong) unlock admin/PMO when LOCAL_ADMIN_REQUIRE_PASSKEY is on.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 process.env["CSRF_DISABLED"] = "true";
 process.env["WEBAUTHN_RP_ID"] = "localhost";
 process.env["WEBAUTHN_ORIGIN"] = "https://localhost";

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // history-retention (Phase C) is a config def — enable the sealed store so writes persist.
-process.env["SESSION_SECRET"] ??= "lifecycle-test-secret";
+process.env["SESSION_SECRET"] ??= "lifecycle-test-secret-padded-to-32-chars";
 process.env["OMNI_CONFIG_DIR"] = fs.mkdtempSync(path.join(os.tmpdir(), "lifecycle-test-"));
 import type { RetentionSource, DisposalResult } from "./retention";
 

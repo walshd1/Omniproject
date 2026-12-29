@@ -8,7 +8,7 @@ import type { Server } from "node:http";
  * and CORS_ALLOWED_ORIGINS opt specific origins in. Requests carrying no Origin header (curl,
  * server-to-server, same-origin browser calls) are unaffected either way.
  */
-process.env["SESSION_SECRET"] = "test-session-secret-cors";
+process.env["SESSION_SECRET"] = "test-session-secret-cors-padded-to-32-chars";
 process.env["NODE_ENV"] = "test";
 process.env["RATE_LIMIT_DISABLED"] = "true";
 process.env["PUBLIC_URL"] = "https://omni.example.com";

@@ -96,7 +96,9 @@ after(async () => {
 beforeEach(() => {
   seen.length = 0;
   backendCalls = 0;
-  Object.assign(runtime, { env: { BROKER_PSK: PSK }, staticData: {}, allowCrypto: true, blockEnv: false });
+  // OMNI_BROKER_VERBOSE_REJECT is the operator's set-up switch: with it the 401 says which check refused
+  // the request, which is what most tests below assert on. The default (withheld) has its own tests.
+  Object.assign(runtime, { env: { BROKER_PSK: PSK, OMNI_BROKER_VERBOSE_REJECT: "true" }, staticData: {}, allowCrypto: true, blockEnv: false });
   backendReply = { success: true, data: [{ id: "p1", name: "Programme One" }], message: "ok" };
 });
 
@@ -419,4 +421,57 @@ test("wrapping is idempotent and only refreshes the check's source", () => {
   const again = withGatewayAuth(workflow, () => `extra-${n++}`);
   assert.equal(n, 0, "no new nodes for an already-wrapped workflow");
   assert.deepEqual(again, workflow);
+});
+
+// ── Security audit BRK-10: what the gate gives away, and a retired key version ─────────────────────
+test("BRK-10: by default a refusal does not say which check refused it", async () => {
+  runtime.env = { BROKER_PSK: PSK }; // no OMNI_BROKER_VERBOSE_REJECT — the shipped default
+  const plain = await post({ action: "list_projects", payload: {} });
+  process.env["BROKER_PSK"] = "an-attackers-guess-at-the-key";
+  let enc: string;
+  try { enc = sealPayload(JSON.stringify({ action: "list_projects", payload: {} })); }
+  finally { process.env["BROKER_PSK"] = PSK; }
+  const wrongKey = await post({ v: 2, enc });
+  const { body, headers } = await captureGatewayRequest();
+  assert.equal((await post(body, sigHeaders(headers))).status, 200);
+  const replay = await post(body, sigHeaders(headers));
+  const forged = await post(body, { ...sigHeaders(headers), "x-omni-sig": "0".repeat(64) });
+  for (const r of [plain, wrongKey, replay, forged]) {
+    assert.equal(r.status, 401);
+    assert.equal(r.json["message"], "gateway authentication failed", "the same words for every refusal");
+    assert.deepEqual(r.json["omniAuth"], { ok: false });
+  }
+});
+
+test("BRK-10: a host that is itself misconfigured still names the missing piece", async () => {
+  runtime.env = {};
+  assert.match(String((await post({ action: "list_projects" })).json["message"]), /BROKER_PSK is not set/);
+  runtime.env = { BROKER_PSK: PSK };
+  runtime.allowCrypto = false;
+  assert.match(String((await post({ action: "list_projects" })).json["message"]), /NODE_FUNCTION_ALLOW_BUILTIN=crypto/);
+});
+
+test("BRK-10: OMNI_BROKER_MIN_KEY_VERSION retires a broker-key version on the n8n side", async () => {
+  const { body, headers } = await captureGatewayRequest(); // signed under the gateway's current version, 1
+  runtime.env = { BROKER_PSK: PSK, OMNI_BROKER_VERBOSE_REJECT: "true", OMNI_BROKER_MIN_KEY_VERSION: "2" };
+  const refused = await post(body, sigHeaders(headers));
+  assert.equal(refused.status, 401);
+  assert.match(String(refused.json["message"]), /retired key version/);
+  assert.equal(backendCalls, 0);
+  runtime.env = { BROKER_PSK: PSK, OMNI_BROKER_MIN_KEY_VERSION: "1" };
+  assert.equal((await post(body, sigHeaders(headers))).status, 200, "the current version passes; the refused attempt consumed nothing");
+});
+
+test("BRK-10: `Seal reply` seals by KEY when it cannot read the gate's verdict (a renamed gate node)", () => {
+  const answer = { success: true, data: [{ id: "p1" }], message: "ok" };
+  // The lookup of the gate node fails: with a key on the host the reply is sealed anyway…
+  const [sealed] = runCode(SEAL_JS, answer, {});
+  assert.equal(typeof sealed!["enc"], "string");
+  assert.match(String(sealed!["enc"]), /^r2\./);
+  assert.equal(JSON.stringify(sealed).includes("p1"), false, "no plaintext in the reply");
+  // …an unsealed (dev) conversation the gate vouched for is still answered in plaintext…
+  assert.deepEqual(runCode(SEAL_JS, answer, { [GATEWAY_AUTH_NODE]: { omniAuth: { ok: true, sealed: false } } })[0], answer);
+  // …and a host with no key has nothing to seal with.
+  runtime.env = {};
+  assert.deepEqual(runCode(SEAL_JS, answer, {})[0], answer);
 });

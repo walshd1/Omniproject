@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "restore-signoff-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 process.env["CSRF_DISABLED"] = "true";
 process.env["WEBAUTHN_RP_ID"] = "localhost";
 process.env["WEBAUTHN_ORIGIN"] = "https://localhost";

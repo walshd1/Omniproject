@@ -11,7 +11,7 @@ import type { Timesheet } from "../timesheets/state-machine";
  * app. The demo session holds every grant (incl. pmo). No OMNI_CONFIG_DIR is set, so the rate-card
  * store is RAM-only and reset between tests.
  */
-const SECRET = "test-session-secret-rate-card";
+const SECRET = "test-session-secret-rate-card-padded-to-32-chars";
 process.env["SESSION_SECRET"] = SECRET;
 process.env["NODE_ENV"] = "production";
 process.env["RATE_LIMIT_DISABLED"] = "true";

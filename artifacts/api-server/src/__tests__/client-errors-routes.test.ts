@@ -11,7 +11,7 @@ import { startHarness, memberCookie, type Harness } from "./_harness";
  * report with no message is a 400. The gate reads the `error-telemetry` config def (Phase C 7b),
  * enforced server-side regardless of what the client believes — so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "client-errors-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

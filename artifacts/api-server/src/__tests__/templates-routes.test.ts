@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * INSTANTIATE — create a project + seed its work items through the broker (manager+). Templates are a config
  * def now, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "templates-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

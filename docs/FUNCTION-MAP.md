@@ -1042,6 +1042,8 @@ Tamper-evident audit trail.
 
 | Function | What it does |
 | --- | --- |
+| `auditKeyBoundaries` | The key-version boundaries this process knows (see {@link KeyBoundaries}). |
+| `refreshAuditKeyBoundaries` | Refresh the boundaries from the fleet-shared head, so a replica that has not sealed lately verifies against what the whole fleet knows. |
 | `flushAuditLog` | Force a synchronous prune + seal-to-disk of the evidence log (backup export + tests + shutdown). |
 | `sealAuditEvent` | Seal an event into the chain: advances the head and returns the event with its seal. |
 | `sealAuditEventShared` | Seal an event into the FLEET-shared chain. |
@@ -1672,7 +1674,7 @@ Small shared key/hash primitives, so the same derivations aren't hand-rolled in 
 | `zeroizeKeyCaches` | ACTIVE zeroisation of every derived AES key held in memory — overwrites each key Buffer's bytes with zeros, then drops the references. |
 | `deriveKeyCached` | LEGACY derivation: sha256(secret) → 32-byte key, cached by secret. |
 | `deriveKeyFromBytes` | Like `deriveKey` but over raw key BYTES (e.g. a KMS-unwrapped / CONFIG_KEY_RAW key) rather than a string secret — same HKDF-SHA256 + fixed salt + domain-separating `info`. |
-| `masterSecret` | The env master-secret fallback ladder shared by the at-rest crypto modules (config, vault, rate-card): an optional leading env var, then `SESSION_SECRET`, then `BROKER_PSK`, then the caller's own dev default. |
+| `masterSecret` | The env master-secret fallback ladder shared by the at-rest crypto modules (config, vault, rate-card): an optional leading env var, then `AT_REST_SECRET`, then `SESSION_SECRET`, then `BROKER_PSK`, then the caller's own dev default. |
 | `decodeKey32` | Parse a base64 key that must be exactly 32 bytes (an AES-256 key), or null if it isn't. |
 | `fingerprint` | A short hex fingerprint of a value (SHA-256, truncated). |
 | `constantTimeEqual` | Constant-time string equality: length-checked first (a length mismatch is not secret-dependent, so short-circuiting on it leaks nothing), then `crypto.timingSafeEqual` over equal-length buffers so a MATCHING prefix can't be timed out of a comparison against a secret (tokens, HMACs, CSRF doubles-submit values, SCIM bearer). |
@@ -2602,6 +2604,7 @@ Key registry with admin-gated revocation.
 | --- | --- |
 | `currentVersion` | The current (active) version of a key. |
 | `isActive` | Is this version of a key still active (not revoked)? |
+| `advanceKeyVersion` | Advance a key to at least `version`, retiring every version below it. |
 | `derivedKey` | Derive the signing material for a key version (hex). |
 | `listKeys` | Every known key's status (for the admin view). |
 | `revokeKey` | Revoke a key's current version and roll forward to a fresh derived key. |
@@ -2693,7 +2696,8 @@ The magic-link sign-in allow-list (`MAGIC_LINK_ALLOWED`) — who may sign in by 
 
 | Function | What it does |
 | --- | --- |
-| `magicLinkRestricted` | Whether a `MAGIC_LINK_ALLOWED` list is configured at all. |
+| `magicLinkRestricted` | Whether `MAGIC_LINK_ALLOWED` names who may sign in: at least one address or domain, and no `*`. |
+| `magicLinkOpen` | Whether `MAGIC_LINK_ALLOWED` contains `*` — open sign-up, chosen explicitly. |
 | `magicLinkAdmits` | May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different domain). |
 
 ### `artifacts/api-server/src/lib/magic-link.ts`
@@ -3765,7 +3769,7 @@ How long a pending SP-initiated AuthnRequest id stays valid for InResponseTo mat
 | Function | What it does |
 | --- | --- |
 | `samlCacheProvider` | A `@node-saml/node-saml` CacheProvider backed by the shared-state seam so SAML request-id / replay state is enforced FLEET-WIDE (Redis when configured; per-replica otherwise — same posture as rate-limit / session-registry). |
-| `replayProtection` | Replay-protection options for the node-saml provider. |
+| `replayProtection` | The replay-protection options for the node-saml provider. |
 | `isSamlConfigured` | Is SAML SSO configured? (entry point + IdP cert + an ACS callback URL are all present.) |
 | `samlConfigStatusFrom` | Compute the SAML config status from an arbitrary env (pure — the testable core). |
 | `samlConfigStatus` | The SAML config status for the running process (diagnostics + the /auth/me surface). |
@@ -4009,6 +4013,7 @@ The session-cookie signing secret's boot-time guard, factored out of app.ts so t
 
 | Function | What it does |
 | --- | --- |
+| `sessionSecretTooShort` | Is this secret under the length floor, with no override? A short secret can be guessed offline by anyone holding one session cookie, so it is refused rather than reported (security audit SECRET-2). |
 | `evaluateSessionSecret` | Evaluate the guard (pure). |
 | `isKnownPlaceholderSecret` | True for the publicly-known placeholder secrets that ship in the repo's example/compose files (docker-compose.dev.yml's `dev-only-insecure-session-secret-change-me`, the load-test rig's `loadtest-not-a-secret-change-me`, `.env.example`, …). |
 | `assertSessionSecretForLocalPrincipals` | Post-config-load re-check for NATIVE LOCAL ACCOUNTS. |

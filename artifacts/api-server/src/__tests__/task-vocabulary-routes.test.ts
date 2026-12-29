@@ -13,7 +13,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  */
 
 // The sealed store must be on a temp dir so the org override persists where the booted app reads it.
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "task-vocab-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

@@ -19,7 +19,7 @@ import { isProductionLike } from "./dev-mode-guard";
 import { isDemoAuthFrom } from "./auth-config";
 import { isBlockedHostLiteral } from "./ip-ranges";
 import { SESSION_SECRET_MIN_LENGTH } from "./session-secret-guard";
-import { magicLinkRestricted } from "./magic-link-allowlist";
+import { magicLinkRestricted, magicLinkOpen } from "./magic-link-allowlist";
 
 export type Severity = "critical" | "warn" | "info";
 
@@ -142,19 +142,28 @@ export function securityFindings(env: Env): SecurityFinding[] {
       message: "RATE_LIMIT_DISABLED is on in production — abuse/DoS protection is removed.",
     });
   }
-  // Magic-link sign-in with no allow-list admits anyone who can receive mail anywhere, at the default
-  // role. That can be intended (an open community instance), so it is reported rather than refused.
+  // Magic-link sign-in admits only the mailboxes MAGIC_LINK_ALLOWED names. Two states are worth saying
+  // out loud: the feature is on but nobody is listed (it admits no one — almost certainly not what the
+  // operator meant), and the list is `*` (anyone who can receive mail may sign in at the default role).
   if (isTruthy(env["MAGIC_LINK_ENABLED"]) && !magicLinkRestricted(env)) {
-    out.push({
-      id: "magic-link-open",
-      severity: "warn",
-      message: "MAGIC_LINK_ENABLED is on with no MAGIC_LINK_ALLOWED list — any email address can sign in at the default role. " +
-        "Set MAGIC_LINK_ALLOWED to your addresses or domains (e.g. `example.org,ada@partner.org`) unless open sign-up is intended.",
-    });
+    out.push(magicLinkOpen(env)
+      ? {
+          id: "magic-link-open",
+          severity: "warn",
+          message: "MAGIC_LINK_ALLOWED is `*` — any email address can sign in at the default role. " +
+            "List your addresses or domains instead (e.g. `example.org,ada@partner.org`) unless open sign-up is intended.",
+        }
+      : {
+          id: "magic-link-no-allowlist",
+          severity: "warn",
+          message: "MAGIC_LINK_ENABLED is on but MAGIC_LINK_ALLOWED is not set, so magic-link sign-in admits no one. " +
+            "Set MAGIC_LINK_ALLOWED to your addresses or domains (e.g. `example.org,ada@partner.org`), or to `*` for open sign-up.",
+        });
   }
   // SESSION_SECRET signs and seals every session cookie, and the at-rest key ladder falls back to it. A
-  // short one can be guessed offline by anyone holding a single cookie. Reported, not refused: refusing
-  // would stop a running deployment from booting on upgrade, which is the operator's call to make.
+  // short one can be guessed offline by anyone holding a single cookie, so a production-like deployment
+  // refuses to boot with one (lib/session-secret-guard). This finding is what is left to say when the
+  // operator has overridden that refusal, or the instance does not look like production.
   {
     const secret = env["SESSION_SECRET"]?.trim();
     if (secret && secret.length < SESSION_SECRET_MIN_LENGTH) {
@@ -163,7 +172,8 @@ export function securityFindings(env: Env): SecurityFinding[] {
         severity: "warn",
         message: `SESSION_SECRET is ${secret.length} characters; use at least ${SESSION_SECRET_MIN_LENGTH}. It signs and seals every session, ` +
           "and anyone holding one session cookie can try to guess a short secret offline. Generate one with `openssl rand -hex 32` " +
-          "(changing it signs everyone out and, unless VAULT_KEY is set, re-keys stored secrets — see the upgrade notes).",
+          "(changing it signs everyone out and, unless VAULT_KEY is set, re-keys stored secrets — see the upgrade notes)" +
+          (isTruthy(env["SESSION_SECRET_ALLOW_SHORT"]) ? ". SESSION_SECRET_ALLOW_SHORT is set: remove it once the secret is replaced." : "."),
       });
     }
   }

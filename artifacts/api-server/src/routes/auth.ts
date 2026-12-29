@@ -19,7 +19,7 @@ import {
   type Impersonation,
 } from "../lib/oidc";
 import { roleForReq, hasStrongAuth } from "../lib/rbac";
-import { isSamlConfigured, samlConfigStatus, samlLoginUrl, validateSamlResponse, samlMetadata } from "../lib/saml";
+import { isSamlConfigured, samlConfigStatus, samlLoginUrl, validateSamlResponse, samlMetadata, SamlReplayUnavailableError } from "../lib/saml";
 import {
   isOAuth2Configured,
   oauth2Config,
@@ -609,6 +609,7 @@ router.get("/auth/saml/login", async (req, res) => {
     res.redirect(url);
   } catch (err) {
     req.log.error({ err }, "SAML login initiation failed");
+    if (err instanceof SamlReplayUnavailableError) { res.status(503).send("SAML SSO is unavailable: its replay protection is not configured correctly. Ask your administrator to check the gateway log."); return; }
     res.status(502).send("SAML SSO is temporarily unavailable.");
   }
 });
@@ -651,6 +652,8 @@ router.post("/auth/saml/callback", async (req, res) => {
     }, claims.authnInstant);
     res.redirect(safeLocalPath(stepUp && samePrincipal ? stepUp.returnTo : (typeof body.RelayState === "string" ? body.RelayState : "/")));
   } catch (err) {
+    // Refused before the assertion was looked at: the deployment cannot bind a response to a request.
+    if (err instanceof SamlReplayUnavailableError) { req.log.error({ err }, "SAML sign-in refused"); res.status(503).send("SAML SSO is unavailable: its replay protection is not configured correctly. Ask your administrator to check the gateway log."); return; }
     req.log.warn({ err }, "SAML assertion validation failed");
     res.status(401).send("SAML authentication failed (invalid assertion).");
   }
@@ -1052,7 +1055,7 @@ router.get("/auth/step-up", async (req, res) => {
       res.redirect(url);
     } catch (err) {
       req.log.error({ err }, "SAML step-up initiation failed");
-      res.status(502).send("Re-authentication is temporarily unavailable.");
+      res.status(err instanceof SamlReplayUnavailableError ? 503 : 502).send("Re-authentication is temporarily unavailable.");
     }
     return;
   }

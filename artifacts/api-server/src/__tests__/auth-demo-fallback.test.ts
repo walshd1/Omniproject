@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
  * requests. NOTE: `fetch` follows redirects by default and the mint rides a 302's `Set-Cookie`, so
  * every probe here uses `redirect: "manual"` — otherwise the intermediate cookie is invisible.
  */
-process.env["SESSION_SECRET"] = "integration-harness-secret";
+process.env["SESSION_SECRET"] = "integration-harness-secret-0123456789";
 process.env["NODE_ENV"] = "production";
 process.env["RATE_LIMIT_DISABLED"] = "true";
 process.env["SECURITY_STRICT"] = "off";

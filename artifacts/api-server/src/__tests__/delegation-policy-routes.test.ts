@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * is allowed per area. GET is any-authed (a scope-owner UI reads it); PUT is admin-only. Persistence rides the
  * sealed store, so enable it.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "delegation-policy-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

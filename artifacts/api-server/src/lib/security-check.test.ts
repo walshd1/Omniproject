@@ -250,9 +250,12 @@ test("SECRET-2: a short SESSION_SECRET is reported in production (a warning, nev
   assert.equal(securityFindings({ NODE_ENV: "development", SESSION_SECRET: "short" }).some((f) => f.id === "session-secret-short"), false, "dev is left alone");
 });
 
-test("AUTHN-7: magic-link sign-in with no allow-list is reported in production", () => {
+test("AUTHN-7: magic-link sign-in that admits no one, or everyone, is reported in production", () => {
   const base = { NODE_ENV: "production", SESSION_SECRET: "a".repeat(40), PUBLIC_URL: "https://app.example.com", MAGIC_LINK_ENABLED: "true" };
-  assert.equal(securityFindings(base).find((f) => f.id === "magic-link-open")?.severity, "warn");
+  assert.equal(securityFindings(base).find((f) => f.id === "magic-link-no-allowlist")?.severity, "warn");
+  assert.equal(securityFindings(base).some((f) => f.id === "magic-link-open"), false);
+  assert.equal(securityFindings({ ...base, MAGIC_LINK_ALLOWED: "*" }).find((f) => f.id === "magic-link-open")?.severity, "warn");
+  assert.equal(securityFindings({ ...base, MAGIC_LINK_ALLOWED: "example.org" }).some((f) => f.id === "magic-link-no-allowlist"), false);
   assert.equal(securityFindings({ ...base, MAGIC_LINK_ALLOWED: "example.org" }).some((f) => f.id === "magic-link-open"), false);
   assert.equal(securityFindings({ ...base, MAGIC_LINK_ENABLED: "false" }).some((f) => f.id === "magic-link-open"), false);
 });

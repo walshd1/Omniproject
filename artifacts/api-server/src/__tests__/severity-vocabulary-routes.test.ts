@@ -12,7 +12,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  *  - POST /api/projects/:id/raid accepts a scope-ADDED severity (the frozen enum gate is relaxed) but 400s garbage.
  */
 
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "severity-vocab-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

@@ -105,3 +105,31 @@ echo "▸ n8n is up; webhook registered (unauthenticated POST → HTTP $code)"
 # ── 3. Drive it with the real gateway ────────────────────────────────────────────────────────
 cd "$ROOT"
 N8N_LIVE_URL="$WEBHOOK_URL_LIVE" pnpm --filter @workspace/scripts run verify-n8n-live
+
+# ── 4. n8n kept no copy of the requests it served ───────────────────────────────────────────
+# Every execution of the workflow holds the OPENED request — the signed-in user's token included — and
+# n8n's default is to write it to its database. The workflow's settings switch that off (audit BRK-10);
+# this reads n8n's own store to confirm nothing was kept. An execution is removed as it finishes, so
+# allow the last one a moment.
+echo "▸ checking that n8n stored no execution data"
+STORED="unavailable: not run"
+for _ in $(seq 1 10); do
+  STORED="$(compose exec -T n8n node -e '
+    let sqlite3 = null;
+    for (const p of ["/usr/local/lib/node_modules/n8n/node_modules/sqlite3", "sqlite3"]) { try { sqlite3 = require(p); break; } catch (e) {} }
+    if (!sqlite3) { console.log("unavailable: sqlite3 module not found in the image"); process.exit(0); }
+    const db = new sqlite3.Database("/home/node/.n8n/database.sqlite", sqlite3.OPEN_READONLY);
+    db.get("SELECT (SELECT count(*) FROM execution_data) AS kept, (SELECT count(*) FROM execution_data WHERE data LIKE ?) AS leaked", ["%users-own-token-%"], (err, row) => {
+      console.log(err ? "unavailable: " + err.message : "kept=" + row.kept + " leaked=" + row.leaked);
+    });
+  ' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  [ -n "$STORED" ] || STORED="unavailable: no answer from the container"
+  if [ "$STORED" = "kept=0 leaked=0" ]; then break; fi
+  case "$STORED" in unavailable:*) break ;; esac
+  sleep 1
+done
+case "$STORED" in
+  "kept=0 leaked=0") echo "▸ n8n stored no execution data" ;;
+  kept=*) echo "✗ n8n stored execution data for the workflow ($STORED; leaked = rows holding the user's token)"; exit 1 ;;
+  *) echo "::warning::could not read n8n's execution store ($STORED) — that n8n keeps no execution data is NOT verified on this image" ;;
+esac

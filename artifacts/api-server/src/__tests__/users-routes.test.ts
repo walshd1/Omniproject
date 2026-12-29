@@ -10,7 +10,7 @@ import { startHarness, type Harness } from "./_harness";
  * interlock (creating the first user turns demo OFF), the local login, and the admin-gated roster. CSRF is
  * disabled here so the test can drive authed mutations with just the captured session cookie.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 process.env["CSRF_DISABLED"] = "true";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "users-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;

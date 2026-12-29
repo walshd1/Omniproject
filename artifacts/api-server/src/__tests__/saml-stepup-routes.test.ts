@@ -7,7 +7,7 @@ process.env["SAML_CALLBACK_URL"] = "https://omni.example.com/api/auth/saml/callb
 process.env["OIDC_ADMIN_ROLES"] = "omni-admins"; // the IdP group → admin mapping (shared by OIDC and SAML)
 process.env["SAML_ACR_ATTR"] = "acr";
 process.env["OIDC_STRONG_ACR_VALUES"] = "phr";
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 process.env["CSRF_DISABLED"] = "true";
 import fs from "node:fs";
 import os from "node:os";

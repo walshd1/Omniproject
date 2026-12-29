@@ -1,5 +1,5 @@
 import { constantTimeEqual } from "./crypto-keys";
-import { derivedKey, currentVersion } from "./key-registry";
+import { derivedKey, currentVersion, advanceKeyVersion } from "./key-registry";
 import { canonical } from "./provenance";
 import { chainLinkHash, attachAnchorSignature, verifyAnchorSignature } from "./hmac-chain";
 import { logger } from "./logger";
@@ -47,14 +47,80 @@ function linkHash(seq: number, prevHash: string, ev: AuditEvent, version: number
 }
 
 // ── Chain head (in-memory; optionally persisted sealed) ─────────────────────────
-interface Head { seq: number; lastHash: string }
+/** `kv` is the audit-key version that sealed the newest link. It makes the key's version as durable as
+ *  the chain itself: a head that says version 3 sealed it is proof versions 1 and 2 were revoked, so a
+ *  restart (or a sibling replica) can never go back to sealing under a retired key (audit AUDITKEY-1).
+ *  Absent on a head written before this field existed. */
+interface Head { seq: number; lastHash: string; kv?: number; since?: KeyBoundaries }
 let head: Head = { seq: 0, lastHash: GENESIS };
+
+/**
+ * For each audit-key version after the first one seen, the `seq` of the first link sealed under it —
+ * the point in the chain where the version before it was retired. Carried in the head, so it is as
+ * durable as the chain, and used by verification: a link that claims a retired version but sits at or
+ * after that point was sealed with a key that had already been revoked.
+ */
+export type KeyBoundaries = Record<string, number>;
+let boundaries: KeyBoundaries = {};
+
+/** Keep only well-formed entries of an untrusted boundary map (a persisted or fleet-shared head). */
+function cleanBoundaries(raw: unknown): KeyBoundaries {
+  const out: KeyBoundaries = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (/^[1-9]\d{0,6}$/.test(k) && typeof v === "number" && Number.isInteger(v) && v >= 1) out[k] = v;
+  }
+  return out;
+}
+
+/** Take in what a head says about the key: remember its boundaries (the earliest seq per version wins)
+ *  and bring the audit key up to the version that sealed it (never down). */
+function adoptHeadKeyVersion(h: Head): void {
+  for (const [version, seq] of Object.entries(cleanBoundaries(h.since))) {
+    const known = boundaries[version];
+    if (known === undefined || seq < known) boundaries[version] = seq;
+  }
+  if (typeof h.kv === "number" && advanceKeyVersion("audit", h.kv)) {
+    logger.warn({ keyVersion: h.kv }, "audit chain: the head was sealed under a newer audit-key version than this process started with — earlier versions are treated as revoked");
+  }
+}
+
+/** The boundary map for the head that follows `prev` when the next link is `seq`, sealed under `version`. */
+function boundariesAfter(prev: Head, version: number, seq: number): KeyBoundaries {
+  const since = { ...cleanBoundaries(prev.since) };
+  if (typeof prev.kv === "number" && version > prev.kv && since[String(version)] === undefined) since[String(version)] = seq;
+  return since;
+}
+
+/** The head after sealing link `seq` under `version`. */
+function nextHead(prev: Head, seq: number, lastHash: string, version: number): Head {
+  const since = boundariesAfter(prev, version, seq);
+  return { seq, lastHash, kv: version, ...(Object.keys(since).length ? { since } : {}) };
+}
+
+/** The key-version boundaries this process knows (see {@link KeyBoundaries}). */
+export function auditKeyBoundaries(): KeyBoundaries {
+  ensureLoaded();
+  return { ...boundaries };
+}
+
+/** Refresh the boundaries from the fleet-shared head, so a replica that has not sealed lately verifies
+ *  against what the whole fleet knows. A no-op without Redis-backed shared state. */
+export async function refreshAuditKeyBoundaries(): Promise<void> {
+  ensureLoaded();
+  if (sharedStateMode() !== "redis") return;
+  try { adoptHeadKeyVersion(await readSharedHead()); } catch { /* keep what is known */ }
+}
 const store = new SealedFile(() => resolveConfigFile("AUDIT_CHAIN_FILE"), "audit chain");
 
 function ensureLoaded(): void {
   store.loadOnce((raw) => {
     const parsed = JSON.parse(raw) as Head;
-    if (typeof parsed.seq === "number" && typeof parsed.lastHash === "string") head = parsed;
+    if (typeof parsed.seq === "number" && typeof parsed.lastHash === "string") {
+      const since = cleanBoundaries(parsed.since);
+      head = { seq: parsed.seq, lastHash: parsed.lastHash, ...(typeof parsed.kv === "number" ? { kv: parsed.kv } : {}), ...(Object.keys(since).length ? { since } : {}) };
+      adoptHeadKeyVersion(head);
+    }
     logger.info({ seq: head.seq }, "audit chain: head restored");
   });
 }
@@ -128,11 +194,15 @@ function recordToLog(ev: SealedAuditEvent): void {
  *  the ONLY path when REDIS_URL is unset, and it is byte-identical to before this change. */
 export function sealAuditEvent(ev: AuditEvent): SealedAuditEvent {
   ensureLoaded();
+  // Never seal under a version older than the one the head was sealed under, whatever has happened to
+  // the key registry since the head was loaded (a stale security-state snapshot restored over it).
+  adoptHeadKeyVersion(head);
   const version = currentVersion("audit");
   const seq = head.seq + 1;
   const prevHash = head.lastHash;
   const hash = linkHash(seq, prevHash, ev, version);
-  head = { seq, lastHash: hash };
+  head = nextHead(head, seq, hash, version);
+  adoptHeadKeyVersion(head);
   persistHead();
   const sealed: SealedAuditEvent = { ...ev, seal: { seq, prevHash, hash, kv: version } };
   recordToLog(sealed);
@@ -150,7 +220,7 @@ export function sealAuditEvent(ev: AuditEvent): SealedAuditEvent {
 const SHARED_HEAD_KEY = "audit:chain:head";
 const MAX_CAS_ATTEMPTS = 64;
 
-async function readSharedHead(): Promise<{ seq: number; lastHash: string; raw: string | null }> {
+async function readSharedHead(): Promise<Head & { raw: string | null }> {
   const raw = await sharedKv.get(SHARED_HEAD_KEY);
   if (raw === null) return { seq: 0, lastHash: GENESIS, raw: null };
   // The head is fleet-shared (Redis, written by another replica) — validate its TYPES before it drives
@@ -161,7 +231,9 @@ async function readSharedHead(): Promise<{ seq: number; lastHash: string; raw: s
   if (typeof p?.seq !== "number" || !Number.isFinite(p.seq) || typeof p?.lastHash !== "string") {
     throw new Error("audit chain: shared head is malformed");
   }
-  return { seq: p.seq, lastHash: p.lastHash, raw };
+  const kv = typeof p.kv === "number" && Number.isInteger(p.kv) && p.kv >= 1 ? p.kv : undefined;
+  const since = cleanBoundaries(p.since);
+  return { seq: p.seq, lastHash: p.lastHash, ...(kv !== undefined ? { kv } : {}), ...(Object.keys(since).length ? { since } : {}), raw };
 }
 
 /**
@@ -172,14 +244,18 @@ async function readSharedHead(): Promise<{ seq: number; lastHash: string; raw: s
  */
 export async function sealAuditEventShared(ev: AuditEvent): Promise<SealedAuditEvent> {
   if (sharedStateMode() !== "redis") return sealAuditEvent(ev);
-  const version = currentVersion("audit");
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
     const cur = await readSharedHead();
+    // The fleet head says which key version sealed it. A replica that has not yet heard of a revocation
+    // adopts it here, before sealing, so it can never append a link under a retired version.
+    adoptHeadKeyVersion(cur);
+    const version = currentVersion("audit");
     const seq = cur.seq + 1;
     const prevHash = cur.lastHash;
     const hash = linkHash(seq, prevHash, ev, version);
-    const won = await sharedKv.cas(SHARED_HEAD_KEY, cur.raw, JSON.stringify({ seq, lastHash: hash } satisfies Head));
-    if (won) { const sealed: SealedAuditEvent = { ...ev, seal: { seq, prevHash, hash, kv: version } }; recordToLog(sealed); return sealed; }
+    const next = nextHead(cur, seq, hash, version);
+    const won = await sharedKv.cas(SHARED_HEAD_KEY, cur.raw, JSON.stringify(next));
+    if (won) { adoptHeadKeyVersion(next); const sealed: SealedAuditEvent = { ...ev, seal: { seq, prevHash, hash, kv: version } }; recordToLog(sealed); return sealed; }
     // Lost the CAS: another replica advanced the head. Loop re-reads it and re-links.
   }
   // Extreme, sustained contention only. Surface it rather than risk an unlinked seal.
@@ -239,16 +315,36 @@ export interface ChainVerdict { ok: boolean; count: number; brokenAt: number | n
  * version it claims and checks the prevHash linkage + monotonic seq. Pure — an offline
  * auditor can run the same check over the SIEM export. `expectedFirstPrev` defaults to the
  * genesis hash; pass a known anchor to verify a slice continues from it.
+ *
+ * Two checks make a RETIRED key useless to whoever holds a leaked copy (security audit AUDITKEY-1):
+ * the key version may never go backwards along the list, and — given `retired`, the chain's
+ * {@link KeyBoundaries}, which default to what this deployment recorded — a link claiming a version may
+ * not sit at or after the point where a later version took over. The second catches a slice made
+ * entirely of links forged under the old key and appended after the real tip.
  */
-export function verifyAuditChain(events: SealedAuditEvent[], expectedFirstPrev: string = GENESIS): ChainVerdict {
+export function verifyAuditChain(events: SealedAuditEvent[], expectedFirstPrev: string = GENESIS, retired: KeyBoundaries = auditKeyBoundaries()): ChainVerdict {
+  /** The first seq at which `version` was no longer the sealing key, or Infinity when it still is. */
+  const retiredFrom = (version: number): number => {
+    let at = Infinity;
+    for (const [v, seq] of Object.entries(retired)) if (Number(v) > version && seq < at) at = seq;
+    return at;
+  };
   let prev = expectedFirstPrev;
   let expectedSeq: number | null = null;
+  // The key version may only ever stay or rise along a chain: a key moves forward by revocation and
+  // never back. A link sealed under an OLDER version than the one before it was made with a retired key
+  // — by someone holding a leaked one — and is refused even though its MAC checks out.
+  let highestVersion = 0;
   for (let i = 0; i < events.length; i++) {
     const ev = events[i]!;
     const seal = ev.seal;
     if (!seal) return { ok: false, count: events.length, brokenAt: i, reason: "missing seal" };
     if (expectedSeq !== null && seal.seq !== expectedSeq) return { ok: false, count: events.length, brokenAt: i, reason: "non-monotonic seq" };
     if (seal.prevHash !== prev) return { ok: false, count: events.length, brokenAt: i, reason: "prevHash mismatch (event removed/reordered)" };
+    if (!Number.isInteger(seal.kv) || seal.kv < 1) return { ok: false, count: events.length, brokenAt: i, reason: "missing key version" };
+    if (seal.kv < highestVersion) return { ok: false, count: events.length, brokenAt: i, reason: "key version went backwards (sealed under a retired key)" };
+    if (seal.seq >= retiredFrom(seal.kv)) return { ok: false, count: events.length, brokenAt: i, reason: "sealed under a key version that had already been retired" };
+    highestVersion = seal.kv;
     // Constant-time MAC comparison: `seal.hash` is caller-supplied and `linkHash` is the secret keyed
     // HMAC recomputed for it, so a short-circuiting `!==` would leak, byte-by-byte, how much of a guessed
     // hash is correct — a timing oracle that could let a holder of the (attacker-altered) SIEM copy forge
@@ -269,11 +365,11 @@ export function verifyAuditChain(events: SealedAuditEvent[], expectedFirstPrev: 
  * sensitive). Single-replica / SealedFile head; in Redis fleet mode the authoritative head lives in shared
  * state and travels with Redis.
  */
-export interface AuditChainExport { seq: number; lastHash: string }
+export interface AuditChainExport { seq: number; lastHash: string; kv?: number; since?: KeyBoundaries }
 
 export function exportAuditChain(): AuditChainExport {
   ensureLoaded();
-  return { seq: head.seq, lastHash: head.lastHash };
+  return { seq: head.seq, lastHash: head.lastHash, ...(typeof head.kv === "number" ? { kv: head.kv } : {}), ...(head.since ? { since: { ...head.since } } : {}) };
 }
 
 /**
@@ -290,7 +386,10 @@ export function importAuditChain(data: unknown): { applied: boolean; reason?: st
   }
   const seq = Math.floor(d.seq);
   if (seq < head.seq) return { applied: false, reason: `kept live head seq ${head.seq} (backup's ${seq} is older — audit position never rewinds)` };
-  head = { seq, lastHash: d.lastHash };
+  const kv = typeof d.kv === "number" && Number.isInteger(d.kv) && d.kv >= 1 ? d.kv : undefined;
+  const since = cleanBoundaries(d.since);
+  head = { seq, lastHash: d.lastHash, ...(kv !== undefined ? { kv } : {}), ...(Object.keys(since).length ? { since } : {}) };
+  adoptHeadKeyVersion(head);
   persistHead();
   return { applied: true };
 }
@@ -365,6 +464,7 @@ export function importAuditLog(data: unknown): { applied: boolean; count: number
 /** Test-only: reset the in-memory head (and the shared head key) + the evidence log. */
 export function __resetAuditChain(): void {
   head = { seq: 0, lastHash: GENESIS };
+  boundaries = {};
   store.reset();
   void sharedKv.del(SHARED_HEAD_KEY);
   logEvents = [];

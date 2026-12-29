@@ -7,7 +7,7 @@ import express from "express";
 import type { AddressInfo } from "node:net";
 
 // Store + sealing need these before the modules load.
-process.env["SESSION_SECRET"] ??= "collection-guard-test-secret";
+process.env["SESSION_SECRET"] ??= "collection-guard-test-secret-padded-to-32-chars";
 process.env["OMNI_CONFIG_DIR"] = fs.mkdtempSync(path.join(os.tmpdir(), "collection-guard-"));
 
 const { SECURITY_CONFIGS } = await import("./security-config");

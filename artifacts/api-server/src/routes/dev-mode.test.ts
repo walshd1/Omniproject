@@ -15,7 +15,7 @@ import type { Server } from "node:http";
  * assumes a whole other identity — requires a FRESH step-up on top of the admin
  * role, exactly like every other identity/security-altering admin action.
  */
-const SECRET = "test-session-secret-dev-mode";
+const SECRET = "test-session-secret-dev-mode-padded-to-32-chars";
 process.env["SESSION_SECRET"] = SECRET;
 process.env["OIDC_ISSUER_URL"] = "https://idp.test/realm";
 process.env["OIDC_ADMIN_ROLES"] = "omni-admins";

@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * preset runs the server-side pieces (apply the Scrum reference ruleset + instantiate the scrum-starter
  * project) and returns follow-ups (methodology composition, posture blueprint, persona dashboard) for the SPA.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-0123456789";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "presets-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

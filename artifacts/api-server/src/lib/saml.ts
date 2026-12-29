@@ -54,25 +54,39 @@ export function samlCacheProvider(kv = sharedKv, ttlMs = SAML_REQUEST_TTL_MS) {
  *  - REDIS-backed (fleet-correct), or `SAML_STRICT_REPLAY=1` — mode **"always"**: the shared cache makes
  *    request-id state correct across replicas, so the strictest check (every response must echo a known
  *    request id) is safe.
- *  - MULTI-replica WITHOUT achieved Redis (`REDIS_URL` set but shared state not up) — OFF: a redirect and
- *    its ACS callback can land on different replicas, so a per-replica cache would fail-close a legitimate
- *    SP-initiated login. The fleet-readiness gate already refuses traffic to such a replica; here we fall
- *    back to the always-on signature + `NotOnOrAfter` + audience checks (a short, bounded replay window).
+ *  - `REDIS_URL` set but shared state NOT Redis-backed (the client is missing, or could not be built) —
+ *    **SAML sign-in is refused** ({@link SamlReplayUnavailableError}). The operator declared a fleet, so
+ *    a redirect and its ACS callback can land on different replicas: a per-replica cache would reject
+ *    legitimate sign-ins, and running with NO request binding — what this used to do, silently — leaves a
+ *    captured `SAMLResponse` replayable for its whole `NotOnOrAfter` window on a deployment whose
+ *    operator believes it is bound (security audit AUTHN-9). Neither is acceptable, so it fails closed
+ *    until Redis works or the operator chooses explicitly with `SAML_STRICT_REPLAY`.
  *
- * Force with `SAML_STRICT_REPLAY`: `1`/`true` → "always"; `0`/`false` → fully off.
+ * Force with `SAML_STRICT_REPLAY`: `1`/`true` → "always" (per-replica cache when Redis is not up: right
+ * for one replica or sticky sessions); `0`/`false` → fully off, knowingly.
  */
+/** SAML sign-in is refused because its replay protection cannot be made correct — see {@link replayProtection}. */
+export class SamlReplayUnavailableError extends Error {
+  constructor() {
+    super(
+      "SAML sign-in is refused: REDIS_URL is set but shared state is not Redis-backed, so a SAML response cannot be bound to the request " +
+        "that asked for it. Fix the Redis connection (is `ioredis` installed and REDIS_URL reachable?), or choose explicitly: " +
+        "SAML_STRICT_REPLAY=1 binds responses with a per-replica cache (one replica, or sticky sessions); SAML_STRICT_REPLAY=0 runs without the binding.",
+    );
+    this.name = "SamlReplayUnavailableError";
+  }
+}
+
+/** The replay-protection options for the node-saml provider. Throws {@link SamlReplayUnavailableError}
+ *  when a declared fleet has no working shared state and the operator has not chosen a mode. */
 export function replayProtection(): Record<string, unknown> {
   const forced = process.env["SAML_STRICT_REPLAY"]?.trim().toLowerCase();
   if (forced === "0" || forced === "false" || forced === "no") return {}; // explicit force-off
   const forceOn = forced === "1" || forced === "true" || forced === "yes";
   const redisAchieved = sharedStateMode() === "redis";
   const redisDeclared = !!process.env["REDIS_URL"]?.trim();
-  // The one unsafe window: a declared fleet whose Redis isn't actually up ⇒ per-replica cache ⇒ disable.
-  if (!forceOn && redisDeclared && !redisAchieved) {
-    // Never silently: an operator who declared Redis believes responses are bound to requests.
-    logger.warn("SAML: REDIS_URL is set but shared state is not Redis-backed, so InResponseTo replay protection is OFF (signature, audience and NotOnOrAfter still apply). Fix the Redis connection, or set SAML_STRICT_REPLAY=1 on a single replica.");
-    return {};
-  }
+  // A declared fleet whose Redis is not actually up, and no explicit choice: refuse rather than guess.
+  if (!forceOn && redisDeclared && !redisAchieved) throw new SamlReplayUnavailableError();
   return {
     // Strictest when fleet-correct or explicitly forced; else "ifPresent" so single-replica SP-initiated
     // login is protected without breaking IdP-initiated responses that carry no InResponseTo.
@@ -388,6 +402,8 @@ async function getProvider(kind: "login" | "stepup" = "login"): Promise<SamlProv
       });
     })();
     providers.set(kind, promise);
+    // A refusal is not cached: the next sign-in asks again, so nothing outlives the condition that caused it.
+    promise.catch(() => { if (providers.get(kind) === promise) providers.delete(kind); });
   }
   return promise;
 }
