@@ -26,6 +26,13 @@ import { buildDebugBundleZip } from "../../lib/debug-bundle";
 import { ensureInstanceKey, rotateInstanceKey, isInstanceKeyRevealed, markInstanceKeyRevealed, instanceKeyFingerprint, instanceKeyEnabled } from "../../lib/instance-key";
 import { buildPortableBackup, openPortableBackup, PortableBackupError } from "../../lib/instance-backup";
 import { decodeKey32 } from "../../lib/crypto-keys";
+import { applyRestoredSettings } from "../../lib/settings-guard";
+import { getSession } from "../auth";
+
+/** A restore's held security-reducing keys, when a sign-off was raised for them. */
+type PendingRelax = { proposalId: string; relaxes: string[] };
+const heldWarning = (relaxes: string[]): string =>
+  `Held for sign-off, not applied: ${relaxes.map((k) => `"${k}"`).join(", ")} — these reduce the security posture. Approve them at /api/approvals/inbox.`;
 
 const router = Router();
 
@@ -76,7 +83,7 @@ router.get("/setup/portable-backup", requireRole("admin"), requireStepUp, (req, 
 
 /** POST /api/setup/portable-restore — { bundle, key } — decrypt the portable backup with the OLD key the
  *  operator saved, apply both halves, then ROTATE to a fresh key and return it (the "same reveal screen"). */
-router.post("/setup/portable-restore", requireRole("admin"), requireStepUp, (req, res) => {
+router.post("/setup/portable-restore", requireRole("admin"), requireStepUp, async (req, res) => {
   if (!instanceKeyEnabled()) { res.status(404).json({ restored: false, error: "No encrypted store is configured on this deployment." }); return; }
   const body = (req.body ?? {}) as { bundle?: unknown; key?: unknown };
   const key = typeof body.key === "string" ? decodeKey32(body.key.trim()) : null;
@@ -87,8 +94,17 @@ router.post("/setup/portable-restore", requireRole("admin"), requireStepUp, (req
 
   const warnings: string[] = [];
   let settingsRestored = false;
+  let pending: PendingRelax | null = null;
   if (halves.settings !== undefined) {
-    try { const { patch, warnings: w } = applySnapshot(halves.settings, { allowSecrets: true }); updateSettings(patch); warnings.push(...w); settingsRestored = true; }
+    try {
+      // The bundle is sealed under a key the CALLER supplies, so its contents are whatever the caller wants
+      // them to be. Security-reducing keys therefore go through the sign-off like any other settings change
+      // (security audit AUTHZ-2); everything else, secrets included, applies now.
+      const { patch, warnings: w } = applySnapshot(halves.settings, { allowSecrets: true });
+      const guarded = await applyRestoredSettings(patch, getSession(req)?.sub ?? "admin");
+      if (!guarded.applied) { pending = guarded.pending ?? null; warnings.push(heldWarning(guarded.pending?.relaxes ?? [])); }
+      warnings.push(...w); settingsRestored = true;
+    }
     catch (err) { warnings.push(`settings not restored: ${err instanceof Error ? err.message : "invalid snapshot"}`); }
   }
   let defReport: ReturnType<typeof applyDefStoreExport> | null = null;
@@ -106,7 +122,7 @@ router.post("/setup/portable-restore", requireRole("admin"), requireStepUp, (req
   const newKey = rotateInstanceKey(new Date().toISOString());
   markInstanceKeyRevealed();
   recordRequestAudit(req, { category: "admin", action: "portable_backup.restore", write: true, meta: { settingsRestored, defCollections: defReport?.written.length ?? 0, newKeyFingerprint: instanceKeyFingerprint() } });
-  res.json({ restored: true, settingsRestored, defStore: defReport ?? null, stores: storesReport, warnings, newKey: newKey.toString("base64"), newKeyFingerprint: instanceKeyFingerprint() });
+  res.json({ restored: true, settingsRestored, ...(pending ? { pending } : {}), defStore: defReport ?? null, stores: storesReport, warnings, newKey: newKey.toString("base64"), newKeyFingerprint: instanceKeyFingerprint() });
 });
 
 // GET /api/setup/export?format=env|compose|k8s — durable config from current
@@ -291,10 +307,15 @@ router.post("/setup/config-diff", requireRole("admin"), requireStepUp, (req, res
 // POST /api/setup/full-restore — restore BOTH halves from a full backup. Each half runs through its own
 // validator (settings → applySnapshot; defs → applyDefStoreExport, which re-validates + re-encrypts). Admin +
 // a fresh step-up, audited. Best-effort per half so a settings-only or defs-only bundle still applies what it has.
-router.post("/setup/full-restore", requireRole("admin"), requireStepUp, (req, res) => {
+router.post("/setup/full-restore", requireRole("admin"), requireStepUp, async (req, res) => {
   // A sealed backup is decrypted first (needs THIS deployment's key) and its secret-bearing settings ARE
   // restored — the AES-GCM tag proved the bundle was sealed by this instance's own key. A plaintext backup
   // applies only the non-secret keys.
+  //
+  // Either way the settings half is a bulk settings write, so it obeys the same invariant as PATCH /settings:
+  // keys that would REDUCE the security posture are held for a signed sign-off rather than applied here. A
+  // plaintext backup is caller-authored, and even a genuinely sealed one may predate the controls now in
+  // force — restoring it would otherwise undo dual control with one admin's step-up (security audit AUTHZ-2).
   const sealed = isSealedFullBackup(req.body);
   let halves;
   try { halves = sealed ? openSealedFullBackup(req.body) : splitFullBackup(req.body); }
@@ -304,10 +325,12 @@ router.post("/setup/full-restore", requireRole("admin"), requireStepUp, (req, re
   }
   const warnings: string[] = [];
   let settingsRestored = false;
+  let pending: PendingRelax | null = null;
   if (halves.settings !== undefined) {
     try {
       const { patch, warnings: w } = applySnapshot(halves.settings, { allowSecrets: sealed });
-      updateSettings(patch);
+      const guarded = await applyRestoredSettings(patch, getSession(req)?.sub ?? "admin");
+      if (!guarded.applied) { pending = guarded.pending ?? null; warnings.push(heldWarning(guarded.pending?.relaxes ?? [])); }
       warnings.push(...w);
       settingsRestored = true;
     } catch (err) { warnings.push(`settings not restored: ${err instanceof Error ? err.message : "invalid snapshot"}`); }
@@ -326,7 +349,7 @@ router.post("/setup/full-restore", requireRole("admin"), requireStepUp, (req, re
   }
   captureVersion("restored from full backup");
   recordRequestAudit(req, { category: "admin", action: "full_backup.restore", write: true, meta: { settingsRestored, defCollections: defReport?.written.length ?? 0, defSkipped: defReport?.skipped ?? 0, stores: storesReport ? Object.keys(storesReport) : [] } });
-  res.json({ restored: true, settingsRestored, defStore: defReport ?? null, stores: storesReport, warnings });
+  res.json({ restored: true, settingsRestored, ...(pending ? { pending } : {}), defStore: defReport ?? null, stores: storesReport, warnings });
 });
 
 // GET /api/setup/debug-bundle — a reproducible ZIP of config + loaded vendors +
