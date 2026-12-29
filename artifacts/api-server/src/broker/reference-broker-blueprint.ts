@@ -21,7 +21,7 @@
  */
 import http from "node:http";
 import crypto from "node:crypto";
-import { openPayload } from "../lib/broker-psk";
+import { openPayload, pskEnabled } from "../lib/broker-psk";
 import { safeParseJson } from "../lib/safe-json";
 import { verifyBrokerRequest, signBrokerResponse, type CanonicalRequest } from "../lib/broker-hmac";
 import type { SessionBind } from "../lib/session-key";
@@ -106,6 +106,20 @@ export const backend = {
  *  the current `p2.` (HKDF domain-separated key) and legacy `p1.` (bare SHA-256) tokens.
  *  Returns null when PSK is off or the token isn't ours. A real out-of-process broker
  *  vendors an equivalent opener — see docs/BROKER-HTTP-BINDING.md §2a. */
+/** Payload keys that are gateway TRANSPORT, not record data — lifted into the actor context, never dispatched. */
+const TRANSPORT_FIELDS = ["userContext", "origin", "verify", "auth", "__bind"] as const;
+
+/**
+ * Must a request be authenticated (sealed when a PSK is held, and signed)? With a key: yes, unless
+ * `BROKER_REQUIRE_SIG` is explicitly `false`/`0`. Without one: only when it is explicitly `true`/`1`.
+ */
+function authRequired(): boolean {
+  const v = process.env["BROKER_REQUIRE_SIG"]?.trim().toLowerCase();
+  if (v === "true" || v === "1") return true;
+  if (v === "false" || v === "0") return false;
+  return pskEnabled();
+}
+
 function openPsk(token: string): string | null {
   if (!process.env["BROKER_PSK"]?.trim()) return null;
   try {
@@ -229,7 +243,7 @@ export const BINDING_ACTION_NAMES: readonly string[] = Object.keys(BINDING_ACTIO
  * signatures (so signing would buy nothing) and warn — a safety net when an operator points the
  * gateway at a broker that hasn't implemented the v2 seam. A broker that omits it reads as v1-only.
  */
-export const BROKER_PROTOCOL_SUPPORT = { psk: ["p1", "p2"], sig: ["v2"], resp: ["v2"] } as const;
+export const BROKER_PROTOCOL_SUPPORT = { psk: ["p1", "p2"], reply: ["r2"], sig: ["v2"], resp: ["v2"] } as const;
 
 /** Route one binding action to the backend via the registry. The backend is
  *  injected so every transport template reuses this unchanged. */
@@ -301,10 +315,22 @@ export async function processBrokerCall(input: BrokerCoreInput, be: BrokerBacken
 
   // 2. Extract action + the FULL control surface (a provider shouldn't be
   //    neutered — it gets the actor, source routing, idempotency + origin).
-  const action = String(input.actionHeader || body["action"] || "");
-  const payload = (body["payload"] as Row) ?? {};
-  const userContext = (payload["userContext"] as Row | undefined) ?? undefined;
-  const authHeader = input.authHeader ?? (body["auth"] as string | undefined);
+  //
+  //    A SEALED request is authoritative: its action and credential are read from the opened envelope and
+  //    nothing else. The cleartext `X-OmniProject-Action` / `Authorization` headers travel outside the seal
+  //    and the signature's canonical action is the envelope's, so letting a header win meant anyone on the
+  //    hop could turn a captured signed read into a delete by adding one header (security audit BRK-2).
+  //    Unsealed (no PSK), the headers are what the gateway signed, so they keep their precedence.
+  const action = String((encrypted ? body["action"] : (input.actionHeader || body["action"])) || "");
+  const rawPayload = (body["payload"] as Row) ?? {};
+  const userContext = (rawPayload["userContext"] as Row | undefined) ?? undefined;
+  const authHeader = encrypted ? (body["auth"] as string | undefined) : (input.authHeader ?? (body["auth"] as string | undefined));
+  // The gateway's TRANSPORT fields ride in the payload (`userContext` with the caller's bearer token, the
+  // loop-guard `origin`). They are lifted into `ctx` below and must never reach a backend as record data:
+  // a store that persists the whole input row (OmniStore does) was saving every writer's IdP token into
+  // the row and returning it to every later reader (security audit BRK-1).
+  const payload: Row = { ...rawPayload };
+  for (const k of TRANSPORT_FIELDS) delete payload[k];
   const ctx: ActorCtx = {
     token: (userContext?.["token"] as string | undefined) ?? authHeader?.replace(/^Bearer\s+/i, ""),
     sub: userContext?.["sub"] as string | undefined,
@@ -321,14 +347,24 @@ export async function processBrokerCall(input: BrokerCoreInput, be: BrokerBacken
   // 3. `verify` short-circuit: a dry-run probe must NOT touch the backend (and is
   //    unauthenticated by design — connectivity, not authorisation), so it runs BEFORE
   //    the signature check and a readiness/verify ping needs no signature.
-  if (body["verify"] === true || payload["verify"] === true) {
+  if (body["verify"] === true || rawPayload["verify"] === true) {
     return { status: 200, body: { success: true, data: { action, verified: true }, message: "verify ok" }, encrypted, bind: requestBind };
   }
 
-  // 3.5. Request-signature verification (F3a). Real gateway traffic is ALWAYS signed, so a
-  //      tampered routing header, a replayed nonce, a stale timestamp or a forged signature is
-  //      rejected here (401). An ABSENT signature is allowed (unsigned tooling) unless
-  //      BROKER_REQUIRE_SIG is set — the opt-in that forbids the strip-the-header downgrade.
+  // 3.5. Request-signature verification (F3a). Real gateway traffic is ALWAYS sealed (under PSK) and
+  //      signed, so a tampered routing header, a replayed nonce, a stale timestamp or a forged signature
+  //      is rejected here (401).
+  //
+  //      Whether an UNSEALED or UNSIGNED request is served depends on whether this broker holds a key:
+  //       - `BROKER_PSK` set  → both are refused. Holding a key and still serving callers who don't is no
+  //         authentication at all (security audit BRK-2: a plaintext `delete_issue` was simply executed).
+  //         `BROKER_REQUIRE_SIG=false` is the explicit opt-out for unsigned tooling on a trusted hop.
+  //       - no key            → nothing to verify against; unsigned is allowed unless
+  //         `BROKER_REQUIRE_SIG=true` forbids the strip-the-header downgrade.
+  const strict = authRequired();
+  if (strict && pskEnabled() && !encrypted) {
+    return { status: 401, body: { success: false, message: "sealed request required" }, encrypted: false };
+  }
   const sigHeader = hdr(input.headers, "x-omni-sig");
   if (sigHeader) {
     const bind = requestBind;
@@ -343,7 +379,7 @@ export async function processBrokerCall(input: BrokerCoreInput, be: BrokerBacken
     };
     const verdict = verifyBrokerRequest({ ts: Number(hdr(input.headers, "x-omni-ts")), nonce: hdr(input.headers, "x-omni-nonce") ?? "", sig: sigHeader, req: canonical, bind });
     if (verdict !== "ok") return { status: 401, body: { success: false, message: `signature ${verdict}` }, encrypted };
-  } else if (process.env["BROKER_REQUIRE_SIG"] === "true" || process.env["BROKER_REQUIRE_SIG"] === "1") {
+  } else if (strict) {
     return { status: 401, body: { success: false, message: "missing request signature" }, encrypted };
   }
 

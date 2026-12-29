@@ -4,7 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createReferenceSidecar } from "./reference-sidecar";
 import { updateSettings } from "../lib/settings";
-import { openPayload, sealPayload } from "../lib/broker-psk";
+import { openPayload, sealReply } from "../lib/broker-psk";
 import type { ActorContext } from "./types";
 
 // webhookPool() prefers getSettings().brokerUrl (frozen at module load) over the
@@ -34,7 +34,7 @@ test("PSK on: the gateway's wire body is ciphertext with no plaintext action/dat
       const body = JSON.parse(raw) as { enc?: string };
       const inner = JSON.parse(openPayload(body.enc!)!) as { action: string };
       assert.equal(inner.action, "list_projects"); // decryptable with the key, as expected
-      const reply = sealPayload(JSON.stringify({ success: true, data: [{ id: "p1", name: "Secret Programme" }], message: null }));
+      const reply = sealReply(JSON.stringify({ success: true, data: [{ id: "p1", name: "Secret Programme" }], message: null }));
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ v: 1, enc: reply }));
     });

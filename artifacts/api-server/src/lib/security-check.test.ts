@@ -240,3 +240,19 @@ test("SAML-2: forcing replay protection OFF is a warning, not a notice", () => {
 test("SAML-2: a deployment without SAML never sees a SAML replay finding", () => {
   assert.equal(ids({ NODE_ENV: "production", OIDC_ISSUER_URL: "https://idp", OIDC_CLIENT_ID: "a", OIDC_CLIENT_SECRET: "b" }).some((i) => i.startsWith("saml-replay")), false);
 });
+
+test("SECRET-2: a short SESSION_SECRET is reported in production (a warning, never a boot refusal)", () => {
+  const base = { NODE_ENV: "production", OIDC_ISSUER_URL: "https://idp.example.com", OIDC_CLIENT_ID: "c", OIDC_CLIENT_SECRET: "s", PUBLIC_URL: "https://app.example.com" };
+  const short = securityFindings({ ...base, SESSION_SECRET: "only-twenty-chars-xx" }).find((f) => f.id === "session-secret-short");
+  assert.equal(short?.severity, "warn");
+  assert.match(short!.message, /20 characters; use at least 32/);
+  assert.equal(securityFindings({ ...base, SESSION_SECRET: "a".repeat(32) }).some((f) => f.id === "session-secret-short"), false);
+  assert.equal(securityFindings({ NODE_ENV: "development", SESSION_SECRET: "short" }).some((f) => f.id === "session-secret-short"), false, "dev is left alone");
+});
+
+test("AUTHN-7: magic-link sign-in with no allow-list is reported in production", () => {
+  const base = { NODE_ENV: "production", SESSION_SECRET: "a".repeat(40), PUBLIC_URL: "https://app.example.com", MAGIC_LINK_ENABLED: "true" };
+  assert.equal(securityFindings(base).find((f) => f.id === "magic-link-open")?.severity, "warn");
+  assert.equal(securityFindings({ ...base, MAGIC_LINK_ALLOWED: "example.org" }).some((f) => f.id === "magic-link-open"), false);
+  assert.equal(securityFindings({ ...base, MAGIC_LINK_ENABLED: "false" }).some((f) => f.id === "magic-link-open"), false);
+});

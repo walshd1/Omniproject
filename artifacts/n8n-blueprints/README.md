@@ -58,8 +58,10 @@ Webhook → Gateway auth → Authentic? ─ true ─→ Verify probe? ─ false 
   token of its own, as `payload.userContext.token` — so
   `Bearer {{ $json.body.payload.userContext.token }}` works on reads as well as writes. A cleartext
   `Authorization` header on a sealed request is never used: the signature does not cover it.
-- **Seal reply** encrypts the workflow's answer under the same key, so the gateway knows the reply
-  came from a key holder.
+- **Seal reply** encrypts the workflow's answer under the **reply key** (derived from the same
+  `BROKER_PSK`, but distinct from the request key; token prefix `r2.`), so the gateway knows the reply
+  came from a key holder and a captured request can never be played back as a reply. A workflow imported
+  before this change replies under the request key and is refused: **re-import it**.
 - The nodes are added by `withGatewayAuth` (`lib/backend-catalogue/src/n8n-gateway-auth.ts`) and the
   wire format is `docs/BROKER-HTTP-BINDING.md` §2a/§2b. A CI test fails if any shipped workflow can
   reach a backend node without passing through them.
@@ -100,6 +102,15 @@ Limits worth knowing:
 - Upgrading: **re-import** the workflow after updating — an older copy has no gateway
   authentication and reads the request body as plaintext, which a production gateway never sends.
 - `verify-backend --webhook` needs `BROKER_PSK` in its environment to probe an authenticated workflow.
+- n8n stores each execution's data, and a workflow's execution data includes the opened request —
+  the signed-in user's bearer token among it — until n8n prunes it (14 days by default). Treat the
+  n8n database as holding credentials: keep it private, and where you do not need the history set
+  `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none` (and consider `EXECUTIONS_DATA_MAX_AGE` in hours) on n8n.
+- Revoking a broker key version in the gateway stops the GATEWAY using it; these workflows keep
+  accepting whatever `BROKER_PSK` their n8n was started with. To cut off a leaked key, change
+  `BROKER_PSK` on both sides and restart n8n.
+- The gate's 401 answers say why a request was refused (stale, replayed, bad signature). That is
+  for the operator wiring it up; none of those reasons helps a caller who does not hold the key.
 
 Generated workflows include a **verify short-circuit**: when the verifier sends
 `{ "verify": true }`, the workflow returns a no-op acknowledgement so probing

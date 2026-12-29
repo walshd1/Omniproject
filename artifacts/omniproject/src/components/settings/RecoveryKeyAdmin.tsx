@@ -53,7 +53,7 @@ export function RecoveryKeyAdmin() {
     setBusy("restore");
     try {
       const r = await withStepUp(() => restorePortableBackup(restoreFile, restoreKey.trim()));
-      if (r) { setShownKey(r.newKey); setRestoreFile(null); setRestoreKey(""); await refresh(); toast({ title: "RESTORED", description: "Save your NEW recovery key below." }); }
+      if (r) { setShownKey(r.newKey); setRestoreFile(null); setRestoreKey(""); await refresh(); toast({ title: "RESTORED", description: r.pending?.relaxes?.length ? `Save your NEW recovery key below. Held for sign-off (open Approvals): ${r.pending.relaxes.join(", ")}.` : "Save your NEW recovery key below." }); }
     } catch (e) { toast({ title: "RESTORE FAILED", description: e instanceof Error ? e.message : "Check the key + file.", variant: "destructive" }); }
     finally { setBusy(null); }
   };

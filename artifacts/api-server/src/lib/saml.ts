@@ -2,7 +2,7 @@ import { logger } from "./logger";
 import { loadOptionalDependency } from "./optional-dependency";
 import { decodePemOrBase64 } from "./pem";
 import { isTruthy } from "./env-config";
-import { sharedKv, sharedStateMode } from "./shared-state";
+import { sharedKv, sharedStateMode, sharedStateReady } from "./shared-state";
 
 /** How long a pending SP-initiated AuthnRequest id stays valid for InResponseTo matching. */
 const SAML_REQUEST_TTL_MS = 8 * 60_000;
@@ -68,7 +68,11 @@ export function replayProtection(): Record<string, unknown> {
   const redisAchieved = sharedStateMode() === "redis";
   const redisDeclared = !!process.env["REDIS_URL"]?.trim();
   // The one unsafe window: a declared fleet whose Redis isn't actually up ⇒ per-replica cache ⇒ disable.
-  if (!forceOn && redisDeclared && !redisAchieved) return {};
+  if (!forceOn && redisDeclared && !redisAchieved) {
+    // Never silently: an operator who declared Redis believes responses are bound to requests.
+    logger.warn("SAML: REDIS_URL is set but shared state is not Redis-backed, so InResponseTo replay protection is OFF (signature, audience and NotOnOrAfter still apply). Fix the Redis connection, or set SAML_STRICT_REPLAY=1 on a single replica.");
+    return {};
+  }
   return {
     // Strictest when fleet-correct or explicitly forced; else "ifPresent" so single-replica SP-initiated
     // login is protected without breaking IdP-initiated responses that carry no InResponseTo.
@@ -355,6 +359,10 @@ async function getProvider(kind: "login" | "stepup" = "login"): Promise<SamlProv
     promise = (async () => {
       const Ctor = await loadSamlCtor();
       if (!Ctor) return null;
+      // The provider (and with it the replay-protection mode) is built ONCE. Wait for shared state to
+      // settle first: a sign-in arriving while Redis was still connecting used to fix the mode at "off"
+      // for the life of the process (security audit AUTHN-9).
+      await sharedStateReady();
       return new Ctor({
         callbackUrl: cfg.callbackUrl,
         entryPoint: cfg.entryPoint,

@@ -308,6 +308,8 @@ export interface FullRestoreResult {
   defStore?: { written?: unknown[]; skipped?: number } | null;
   warnings?: string[];
   error?: string;
+  /** Present when the backup's security-reducing settings were held for a sign-off instead of applied. */
+  pending?: { proposalId: string; relaxes: string[] };
 }
 
 /** Restore BOTH settings + defs from a full backup. Needs a fresh step-up. */
@@ -382,12 +384,29 @@ export async function fetchEnvironments(): Promise<StoreView> {
   return (await res.json()) as StoreView;
 }
 
+/**
+ * Activating an environment, promoting onto the active one, or rolling back applies a STORED config to the
+ * live settings. When that config would reduce the security posture the gateway does not apply it: it
+ * answers `202 { pending }` and the change waits for a signed sign-off (Approvals inbox), exactly like a
+ * security-reducing settings change. Callers tell the two apart with {@link isHeld}.
+ */
+export interface HeldForSignOff { pending: { proposalId: string; relaxes: string[] }; message?: string }
+export function isHeld(v: unknown): v is HeldForSignOff {
+  const p = (v as { pending?: { proposalId?: unknown } } | null)?.pending;
+  return !!p && typeof p.proposalId === "string";
+}
+/** One line for a toast: which settings are waiting for a sign-off. */
+export function heldDescription(h: HeldForSignOff): string {
+  const keys = Array.isArray(h.pending.relaxes) ? h.pending.relaxes.join(", ") : "";
+  return `It changes security settings${keys ? ` (${keys})` : ""}, so it needs a signed sign-off first. Open Approvals to sign it.`;
+}
+
 export const createEnvironment = (name: string) => postJson("/api/setup/environments", { name }) as Promise<StoreView>;
-export const activateEnvironment = (name: string) => postJson("/api/setup/environments/activate", { name }) as Promise<StoreView>;
-export const promoteEnvironment = (from: string, to: string) => postJson("/api/setup/promote", { from, to }) as Promise<StoreView>;
+export const activateEnvironment = (name: string) => postJson("/api/setup/environments/activate", { name }) as Promise<StoreView | HeldForSignOff>;
+export const promoteEnvironment = (from: string, to: string) => postJson("/api/setup/promote", { from, to }) as Promise<StoreView | HeldForSignOff>;
 export const markKnownGood = (id: string) => postJson(`/api/setup/versions/${id}/known-good`, {}) as Promise<StoreView>;
 export const rollback = (body: { versionId?: string; toKnownGood?: boolean }) =>
-  postJson("/api/setup/rollback", body) as Promise<{ rolledBack: boolean; appliedVersion: string; store: StoreView }>;
+  postJson("/api/setup/rollback", body) as Promise<{ rolledBack: boolean; appliedVersion: string; store: StoreView } | HeldForSignOff>;
 
 export async function verifyWorkflow(): Promise<VerifyResult> {
   const res = await fetch("/api/setup/verify-workflow", {

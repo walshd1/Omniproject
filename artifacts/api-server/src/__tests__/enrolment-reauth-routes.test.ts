@@ -122,8 +122,14 @@ test("the password re-check opens enrolment — and ONLY enrolment", async () =>
   assert.equal(ok.status, 200);
   const reauthed = cookiesFrom(ok);
   const auth = new SoftAuthenticator();
-  assert.equal((await enrolPasskey(h.req, reauthed, auth)).status, 201);
-  const totp = await h.req("/auth/totp/enrol", { method: "POST", cookie: reauthed });
+  const enrolled = await enrolPasskey(h.req, reauthed, auth);
+  assert.equal(enrolled.status, 201);
+  // The account now HAS a factor, so the password re-check alone no longer adds another (audit AUTHN-2)…
+  const refused = await h.req("/auth/totp/enrol", { method: "POST", cookie: reauthed });
+  assert.equal(refused.status, 403);
+  assert.equal((await json(refused)).code, "factor_required");
+  // …while the session that just proved the new passkey may.
+  const totp = await h.req("/auth/totp/enrol", { method: "POST", cookie: cookiesFrom(enrolled) });
   assert.equal(totp.status, 200);
 
   // …but a password re-check is NOT a step-up and NOT strong auth: it confers no extra authority.
@@ -156,13 +162,15 @@ test("the registration ceremony is verified: forged or replayed responses are re
 
   // A genuine response is accepted once; replaying it finds its challenge already spent.
   const genuine = auth.register(await challengeFor());
-  assert.equal((await finish(genuine)).status, 201);
+  const accepted = await finish(genuine);
+  assert.equal(accepted.status, 201);
   assert.equal((await finish(genuine)).status, 403);
   const creds = (await json(await h.req("/approvals/passkey", { cookie: session }))).credentials;
   assert.deepEqual(creds.map((c: { credentialId: string }) => c.credentialId), [auth.credentialId]);
 
   // A challenge is bound to the account it was issued for: another user can't finish with it.
   const other = cookie({ sub: "someone-else", roles: ["omni-members"], accessToken: "tok", authAt: Date.now() });
-  const mine = await challengeFor();
+  // (The account now has a factor, so its next challenge is issued to the session that proved the new key.)
+  const mine: string = (await json(await h.req("/approvals/passkey/options", { method: "POST", cookie: cookiesFrom(accepted), body: {} }))).options.challenge;
   assert.equal((await h.req("/approvals/passkey", { method: "POST", cookie: other, body: new SoftAuthenticator().register(mine) })).status, 403);
 });

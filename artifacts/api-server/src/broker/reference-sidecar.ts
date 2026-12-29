@@ -17,7 +17,7 @@
  * Retry-After) so the wire contract the gateway backs off on is exercised in CI.
  */
 import http from "node:http";
-import { sealPayload } from "../lib/broker-psk";
+import { sealReply } from "../lib/broker-psk";
 import { signBrokerResponse } from "../lib/broker-hmac";
 import { isDone } from "./vocabulary";
 import { processBrokerCall, BrokerHttpError, BROKER_PROTOCOL_SUPPORT, type BrokerBackend } from "./reference-broker-blueprint";
@@ -159,7 +159,7 @@ export function createReferenceSidecar(opts: SidecarOptions = {}): http.Server {
         if (res.writableEnded) return; // client disconnected mid-processing — nothing to write
         const text = JSON.stringify(r.body);
         // Reply encrypted when the request was (so the wire stays opaque both ways).
-        const wire = r.encrypted ? JSON.stringify({ v: 2, enc: sealPayload(text) }) : text;
+        const wire = r.encrypted ? JSON.stringify({ v: 2, enc: sealReply(text) }) : text;
         // Sign the reply under the same key the request used, so the gateway can prove the
         // response came from a master-holder and wasn't tampered on the hop.
         const rs = signBrokerResponse(wire, r.bind);

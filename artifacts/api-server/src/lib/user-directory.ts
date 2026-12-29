@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isEmailShape } from "./email-shape";
-import { artifactStoreEnabled, listArtifacts, getArtifact, putArtifact, deleteArtifact } from "./artifact-store";
+import { artifactStoreEnabled, artifactCollectionExists, listArtifacts, getArtifact, putArtifact, deleteArtifact } from "./artifact-store";
 import { sanitizeText } from "./coerce";
 import { hasPassword, removePassword } from "./user-credentials";
 
@@ -13,8 +13,9 @@ import { hasPassword, removePassword } from "./user-credentials";
  * the SEPARATELY-KEYED credential store (user-credentials). A user's ROLE flows through the SAME group→role map
  * as an IdP user: their `groups` become the session `roles` claim at login, so no new RBAC machinery is needed.
  *
- * DEMO INTERLOCK: once ≥1 active local user exists, `localUsersActive()` is true and the runtime demo gate turns
- * OFF (see auth-config) — otherwise "no IdP" would keep granting every caller admin, defeating the whole point.
+ * DEMO INTERLOCK: once the roster has EVER been written, `localAuthEstablished()` is true and the runtime demo
+ * gate is OFF for good (see auth-runtime) — otherwise "no IdP" would keep granting every caller admin, and an
+ * emptied or unreadable roster would quietly hand it back.
  */
 
 const USERS_ARTIFACT = "users";
@@ -101,9 +102,25 @@ export function localUsersActive(): boolean {
   return artifactStoreEnabled() && rows().some((u) => u.active);
 }
 
-/** Whether ANY user (active or not) exists — used by the first-run "claim first admin" bootstrap gate. */
+/** Whether ANY user (active or not) exists. */
 export function anyUserExists(): boolean {
   return rows().length > 0;
+}
+
+/**
+ * Has this deployment EVER had an in-app user? True from the moment the roster file is first written, and it
+ * stays true whatever happens to the roster afterwards — every user deactivated or deleted, or the file
+ * unreadable (a lost or rotated at-rest key, a truncated file).
+ *
+ * This, not "is there an active user right now", is what turns demo auth off and closes the first-admin
+ * bootstrap. Keying those on the live roster meant that removing the last active user — or the store simply
+ * failing to decrypt — silently put the deployment back in demo mode, where every anonymous visitor is an
+ * admin (audit AUTHZ-4 / AUTHN-3). A roster that exists but yields no usable account now means "nobody can
+ * sign in", which is the safe failure. Recovery is host-side and deliberate: restore the config directory
+ * from backup, or remove `artifacts/users/org.json` from it to start again with a first-admin bootstrap.
+ */
+export function localAuthEstablished(): boolean {
+  return artifactStoreEnabled() && artifactCollectionExists(USERS_ARTIFACT, ORG);
 }
 
 const isStrArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");

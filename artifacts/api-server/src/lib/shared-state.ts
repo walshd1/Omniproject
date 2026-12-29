@@ -209,6 +209,13 @@ async function initRedis(url: string): Promise<void> {
 const redisUrl = process.env["REDIS_URL"]?.trim();
 if (redisUrl) ready = initRedis(redisUrl);
 
+/** Resolves once the backing store is decided (Redis connected-or-given-up, or immediately when none is
+ *  declared). A caller that makes a ONE-TIME decision from `sharedStateMode()` awaits this first, so it
+ *  never reads the transient "in-process" answer of a replica that is still starting up. */
+export async function sharedStateReady(): Promise<void> {
+  if (ready) await ready;
+}
+
 /** The shared KV. Adopters import this fixed handle; each call awaits readiness then routes to
  *  the active backend (in-process until Redis finishes connecting, if configured). */
 export const sharedKv: SharedKv = {

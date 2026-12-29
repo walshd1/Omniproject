@@ -9,7 +9,7 @@ import { DemoBroker } from "./demo";
 import { BrokerError, type Broker, type ActorContext } from "./types";
 import { instrumented, wrapWithTrace } from "./trace";
 import { provenanceEnabled, wrapWithProvenance } from "./provenance";
-import { wrapWithKeyGuard } from "./key-guard";
+import { wrapWithKeyGuard, assertKeyedAccess } from "./key-guard";
 import { wrapWithMeter } from "./meter";
 import { isDevMode } from "../lib/dev-mode";
 import { DataResidencyError } from "../lib/data-residency";
@@ -177,6 +177,13 @@ export function brokerConfigured(): boolean {
 const commandBroker = wrapWithRetentionCapture(wrapWithAutonomousGuard(new ReferenceBroker()));
 /** Forward an arbitrary action + payload through the adapter's command edge. */
 export function brokerCommand(ctx: ActorContext, action: string, payload: Record<string, unknown>, source: string): Promise<unknown> {
+  // The same keyed-access posture as the typed broker (getBroker): outside dev mode nothing reaches a
+  // real broker without BROKER_PSK. This edge has its own ReferenceBroker and was not behind the guard,
+  // so with the key unset a command went out unsealed with the user's bearer token in a header
+  // (security audit BRK-8).
+  if (BROKER_ENV_CONFIGURED && !devBrokerFromEnv()) {
+    try { assertKeyedAccess(); } catch (err) { return Promise.reject(err); }
+  }
   // Arbitrary commands may mutate the backend, and they bypass the cached broker —
   // so drop any cached reads so a change made here is visible immediately.
   invalidateReadCache();
@@ -223,7 +230,11 @@ export { probeVerifiableActions } from "./reference-broker";
 /** Build the domain ActorContext (forwarded identity + transport auth) from a request. */
 export function contextFromReq(req: Request): ActorContext {
   const session = getSession(req);
-  const explicit = req.headers?.["authorization"];
+  // An OmniProject API token authenticates the caller TO THE GATEWAY. It is not a backend credential
+  // and must not travel further: forwarded as the "user's bearer", it was handed to the broker and on
+  // to the vendor, where it means nothing but can be read (security audit BRK-7).
+  const apiToken = matchApiToken(req);
+  const explicit = apiToken ? undefined : req.headers?.["authorization"];
   const authHeader = explicit
     ? Array.isArray(explicit) ? explicit[0] : explicit
     : session?.accessToken ? `Bearer ${session.accessToken}` : undefined;
@@ -235,7 +246,7 @@ export function contextFromReq(req: Request): ActorContext {
     // exists to provide. Attach a stable, NON-SECRET `sub` (derived from the allowed programmes, never
     // the token itself) so the read/single-flight caches bucket per scope rather than collapsing every
     // token caller into one shared "anon" entry.
-    const apiScope = matchApiToken(req);
+    const apiScope = apiToken;
     if (!apiScope) return { authHeader };
     const sub = apiScope.programmes?.length ? `apitoken:${[...apiScope.programmes].sort().join("|")}` : "apitoken";
     return { sub, role: roleForReq(req), scope: scopeForReq(req), authHeader };

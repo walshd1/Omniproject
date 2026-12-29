@@ -118,7 +118,7 @@ async function main(): Promise<number> {
   const { ReferenceBroker, probeVerifiableActions } = (await import(gatewayModule)) as GatewayModule;
   const settingsModule = "../../artifacts/api-server/src/lib/settings";
   const { updateSettings } = (await import(settingsModule)) as { updateSettings(patch: { brokerUrl: string }): unknown };
-  const { sealPayload, openPayload } = await import("../../artifacts/api-server/src/lib/broker-psk");
+  const { sealPayload, sealReply, openReply } = await import("../../artifacts/api-server/src/lib/broker-psk");
   const { signBrokerRequest } = await import("../../artifacts/api-server/src/lib/broker-hmac");
   updateSettings({ brokerUrl: N8N_URL });
   const gateway = new ReferenceBroker();
@@ -156,7 +156,8 @@ async function main(): Promise<number> {
       req.on("data", (c) => { raw += c; });
       req.on("end", () => {
         captured = { body: raw, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) };
-        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ success: true, data: [] }));
+        // The gateway refuses a reply that is not sealed under the reply key, so the tap answers as a broker would.
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 2, enc: sealReply(JSON.stringify({ success: true, data: [] })) }));
       });
     });
     await new Promise<void>((r) => tap.listen(0, "127.0.0.1", () => r()));
@@ -215,7 +216,7 @@ async function main(): Promise<number> {
     const before = backendHits.length;
     const probe = { action: "create_issue", payload: { projectId: "p1", title: "must never be created", verify: true }, source: "all", origin: "omniproject" };
     const r = await post(JSON.stringify({ v: 1, enc: sealPayload(JSON.stringify(probe)) }), { "X-OmniProject-Enc": "p2" });
-    const opened = typeof r.json?.["enc"] === "string" ? openPayload(r.json["enc"] as string) : null;
+    const opened = typeof r.json?.["enc"] === "string" ? openReply(r.json["enc"] as string) : null;
     const reply = opened ? (JSON.parse(opened) as { success?: boolean; data?: { verified?: boolean } }) : null;
     check("a write sent as a verify probe gets the no-op acknowledgement and no backend call",
       r.status === 200 && reply?.success === true && reply.data?.verified === true && backendHits.length === before,
@@ -255,9 +256,9 @@ async function main(): Promise<number> {
     const req = sealedSigned(envelope("list_projects"));
     const r = await post(req.body, req.headers);
     const enc = typeof r.json?.["enc"] === "string" ? (r.json["enc"] as string) : "";
-    check("the reply on the wire is sealed (no data in the clear)", r.status === 200 && enc.startsWith("p2.") && !("data" in (r.json ?? {})) && !r.text.includes("Programme One"),
+    check("the reply on the wire is sealed (no data in the clear)", r.status === 200 && enc.startsWith("r2.") && !("data" in (r.json ?? {})) && !r.text.includes("Programme One"),
       `got ${r.status} ${brief(r.text)}`);
-    const opened = enc ? openPayload(enc) : null;
+    const opened = enc ? openReply(enc) : null;
     const reply = opened ? (JSON.parse(opened) as Json) : null;
     check("…and opens under the shared key to the backend's data", reply?.["success"] === true && JSON.stringify(reply["data"]) === JSON.stringify(PROJECTS), `opened: ${brief(reply)}`);
   }

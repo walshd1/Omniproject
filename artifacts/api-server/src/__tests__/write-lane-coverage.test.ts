@@ -247,6 +247,8 @@ const BESPOKE_WRITES = new Set<string>([
   "POST /auth/step-up",
   "POST /auth/totp/confirm",
   "POST /auth/totp/disable",
+  "POST /auth/recovery/verify",
+  "POST /auth/recovery/regenerate",
   "POST /auth/totp/enrol",
   "POST /auth/totp/step-up",
   "POST /automations/:id/run",

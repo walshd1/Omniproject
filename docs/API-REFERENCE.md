@@ -117,7 +117,7 @@ Approval-chain endpoints — the human, passkey-signed approver surface (design 
 | GET | `/api/approvals/inbox` | — | GET /approvals/inbox — proposals awaiting THIS caller's decision. |
 | POST | `/api/approvals/:id/challenge` | — | POST /approvals/:id/challenge — issue a one-time challenge to sign the current stage. |
 | POST | `/api/approvals/:id/decision` | — | POST /approvals/:id/decision — submit a passkey-signed approve/reject. |
-| POST | `/api/approvals/:id/redirect` | requireRole(pmo) | PMO escape hatches (pmo+ only) POST /approvals/:id/redirect — reassign the current stage's approvers. |
+| POST | `/api/approvals/:id/redirect` | requireRole(pmo) + requireStepUp | PMO escape hatches (pmo+ only) POST /approvals/:id/redirect — reassign the current stage's approvers. |
 | POST | `/api/approvals/:id/bypass/challenge` | requireRole(pmo) | POST /approvals/:id/bypass/challenge — challenge for a PMO bypass signature. |
 | POST | `/api/approvals/:id/bypass` | requireRole(pmo) | POST /approvals/:id/bypass — force-approve the chain with a PMO passkey signature (never silent). |
 | GET | `/api/approvals/workflow-acceptances` | requireRole(pmo) | identity + which automations are AI-auto-approvable). |
@@ -163,7 +163,7 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | POST | `/api/auth/magic/request` | — | email exists); rate-limited at the router mount. |
 | GET | `/api/auth/magic/verify` | — | Verify a magic token and establish the session (single-use). |
 | POST | `/api/auth/local` | — | present at login time, so the CSRF gate naturally exempts these (defence rides the per-IP loginLimiter). |
-| POST | `/api/auth/local/bootstrap` | — | user exists, this 404s and further accounts go through the admin-gated /api/users route. |
+| POST | `/api/auth/local/bootstrap` | — | has been written, this 409s and further accounts go through the admin-gated /api/users route. |
 | POST | `/api/auth/local/reauth` | — | Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path. |
 | POST | `/api/auth/passkey/step-up/challenge` | — | — |
 | POST | `/api/auth/passkey/step-up` | — | — |
@@ -175,6 +175,9 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | POST | `/api/auth/totp/enrol` | — | The enrolment isn't active until /auth/totp/confirm proves a code, so a half-finished enrol can't lock a user out. |
 | POST | `/api/auth/totp/confirm` | — | hand back the one-time recovery codes (shown once), and step the session up. |
 | POST | `/api/auth/totp/step-up` | — | a TOTP code's step must exceed the last consumed one, so it can't be re-used inside its ~90s window. |
+| GET | `/api/auth/recovery/status` | — | GET /auth/recovery/status — how many unused codes remain, and whether the account has a factor at all. |
+| POST | `/api/auth/recovery/verify` | — | POST /auth/recovery/verify — spend one recovery code to prove a factor. |
+| POST | `/api/auth/recovery/regenerate` | — | fresh factor proof (so a password holder cannot mint themselves a way in). |
 | POST | `/api/auth/totp/disable` | — | live session can't silently strip the second factor. |
 | GET | `/api/auth/sessions` | — | GET /auth/sessions — the caller's own active sessions, the current one flagged. |
 | POST | `/api/auth/sessions/revoke` | — | so this browser's cookies are cleared too. |

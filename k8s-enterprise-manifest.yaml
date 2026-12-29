@@ -474,6 +474,7 @@ spec:
             cidr: 0.0.0.0/0
             except:
               - 169.254.0.0/16     # IPv4 link-local: AWS/GCP/Azure metadata (…169.254 / ECS …170.2)
+              - 168.63.129.16/32   # Azure WireServer (instance metadata/extension channel; not link-local)
         - ipBlock:
             cidr: "::/0"
             except:

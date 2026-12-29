@@ -77,3 +77,20 @@ test("guestPortalEnabled tracks GUEST_PORTAL_ENABLED, independent of SSO", () =>
     if (prev === undefined) delete process.env["GUEST_PORTAL_ENABLED"]; else process.env["GUEST_PORTAL_ENABLED"] = prev;
   }
 });
+
+test("AUTHN-7: MAGIC_LINK_ALLOWED admits listed addresses and exact domains only; unset admits everyone", async () => {
+  const { magicLinkAdmits, magicLinkRestricted } = await import("./magic-link");
+  assert.equal(magicLinkRestricted({}), false);
+  assert.equal(magicLinkAdmits("anyone@anywhere.test", {}), true, "no list ⇒ the original open behaviour");
+  const env = { MAGIC_LINK_ALLOWED: " Example.org , @charity.test, ada@partner.org ,, " };
+  assert.equal(magicLinkRestricted(env), true);
+  assert.equal(magicLinkAdmits("bob@example.org", env), true);
+  assert.equal(magicLinkAdmits("BOB@EXAMPLE.ORG ", env), true);
+  assert.equal(magicLinkAdmits("eve@charity.test", env), true);
+  assert.equal(magicLinkAdmits("ada@partner.org", env), true);
+  assert.equal(magicLinkAdmits("grace@partner.org", env), false, "one address does not admit its whole domain");
+  assert.equal(magicLinkAdmits("bob@mail.example.org", env), false, "a subdomain is a different domain");
+  assert.equal(magicLinkAdmits("bob@example.org.attacker.test", env), false);
+  assert.equal(magicLinkAdmits("example.org", env), false);
+  assert.equal(magicLinkAdmits("bob@notexample.org", env), false);
+});

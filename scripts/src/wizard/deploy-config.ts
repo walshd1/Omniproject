@@ -221,7 +221,7 @@ function referenceBrokerService(): string {
   return [
     "  # ── reference broker (n8n) ──────────────────────────────────────────────────",
     "  reference-broker:",
-    "    image: n8nio/n8n:1.123.61",
+    "    image: n8nio/n8n:1.123.111",
     "    container_name: omni-reference-broker",
     "    ports:",
     '      - "127.0.0.1:5678:5678"',

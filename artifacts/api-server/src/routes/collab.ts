@@ -1,6 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { getSession } from "./auth";
-import { isDeprovisioned, requireRole } from "../lib/rbac";
+import { requireRole } from "../lib/rbac";
+import { streamSessionGuard } from "../lib/stream-session";
 import { joinCollabRoom, relayToRoom, roomConnSub, collabConnectionCount, MAX_COLLAB_STREAMS_PER_SUB } from "../lib/collab-hub";
 import { openSse, keepAlive } from "../lib/sse";
 import { guardRoomScope } from "../lib/room-scope";
@@ -51,13 +52,14 @@ router.get("/collab/rooms/:roomId/stream", requireRole("contributor"), async (re
     return;
   }
 
+  // A client id already live in this room under ANOTHER account cannot be joined: joining replaces the
+  // registered connection, so it would silently cut that participant off (security audit F7).
+  const cidOwner = roomConnSub(roomId, cid);
+  if (cidOwner && cidOwner !== sub) { res.status(409).json({ error: "that cid belongs to another participant" }); return; }
+
   const stream = openSse(res, { ok: true });
   const leave = joinCollabRoom({ roomId, cid, sub, send: stream.send });
-  keepAlive(stream, req, leave, 25_000, () => {
-    if (!isDeprovisioned(req)) return false;
-    stream.send("revoked", { reason: "deprovisioned" });
-    return true;
-  });
+  keepAlive(stream, req, leave, 25_000, streamSessionGuard(req, stream));
 });
 
 // POST /api/collab/rooms/:roomId — relay a CRDT message to the room (contributor+).

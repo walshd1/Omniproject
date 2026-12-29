@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { getSession } from "./auth";
-import { isDeprovisioned } from "../lib/rbac";
+import { streamSessionGuard } from "../lib/stream-session";
 import { joinRoom, setEditing, roomSnapshot, presenceConnectionCount, MAX_PRESENCE_STREAMS_PER_SUB, type PresencePeer } from "../lib/presence-hub";
 import { openSse, keepAlive } from "../lib/sse";
 import { guardRoomScope } from "../lib/room-scope";
@@ -54,11 +54,7 @@ router.get("/presence/rooms/:roomId/stream", async (req: Request, res: Response)
   // Keepalive under the usual proxy idle timeout so a quiet room's stream isn't dropped — and on each
   // tick re-check the principal hasn't been deprovisioned mid-stream (tear it down at once if so, so a
   // deactivated user stops appearing in rooms / receiving peer rosters without waiting to reconnect).
-  keepAlive(stream, req, leave, 25_000, () => {
-    if (!isDeprovisioned(req)) return false;
-    stream.send("revoked", { reason: "deprovisioned" });
-    return true;
-  });
+  keepAlive(stream, req, leave, 25_000, streamSessionGuard(req, stream));
 });
 
 // POST /api/presence/rooms/:roomId — set/refresh the field this tab is editing (advisory lock).

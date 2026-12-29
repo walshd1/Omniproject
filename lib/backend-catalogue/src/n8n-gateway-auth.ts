@@ -66,7 +66,10 @@ try {
   staticVersion = Number($env.OMNI_BROKER_KEY_VERSION) || 1;
 } catch (e) { problem = problem || 'n8n is blocking environment access, so the broker key cannot be read (set N8N_BLOCK_ENV_ACCESS_IN_NODE=false)'; }
 const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
-const aesKey = () => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from('broker-psk/v2'), Buffer.from([1])]));`;
+const hkdf = (info) => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from(info), Buffer.from([1])]));
+const aesKey = () => hkdf('broker-psk/v2');
+// Replies are sealed under their OWN key, so a request can never be played back as a reply.
+const replyKey = () => hkdf('broker-psk/v2/reply');`;
 
 /** The `Gateway auth` Code node (Run Once for All Items). */
 export function gatewayAuthJs(): string {
@@ -154,22 +157,38 @@ if (Math.abs(now - ts) > MAX_AGE_MS) return deny('stale request');
 
 // Single use. Workflow static data persists between production executions; it is not a lock, so under
 // concurrent executions this is best-effort — the freshness window above is the hard bound.
+//
+// Each nonce is remembered against the request's SIGNING time and kept for as long as that request can
+// still pass the freshness check (until ts + MAX_AGE_MS). Keeping it only for MAX_AGE_MS after ARRIVAL
+// forgot a request signed by a clock running ahead while it was still fresh — a replay window.
+// The memory is bounded. When it is full the oldest entries go, and a FLOOR is raised to the newest
+// signing time dropped: nothing signed at or before the floor is accepted again, so a dropped nonce can
+// never be replayed. Under overload this refuses the oldest in-flight requests rather than forgetting them.
 try {
   const store = $getWorkflowStaticData('global');
   const seen = store.omniNonces && typeof store.omniNonces === 'object' ? store.omniNonces : {};
+  const floor = Number(store.omniNonceFloor) || 0;
+  if (ts <= floor) return deny('stale request (replay window exceeded)');
   const kept = {};
   for (const k of Object.keys(seen)) if (now - seen[k] <= MAX_AGE_MS) kept[k] = seen[k];
   if (Object.prototype.hasOwnProperty.call(kept, nonce)) return deny('replayed request');
+  kept[nonce] = ts;
   const keys = Object.keys(kept);
-  if (keys.length >= MAX_NONCES) keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES + 1).forEach((k) => { delete kept[k]; });
-  kept[nonce] = now;
+  if (keys.length > MAX_NONCES) {
+    const dropped = keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES);
+    store.omniNonceFloor = Math.max(floor, kept[dropped[dropped.length - 1]]);
+    dropped.forEach((k) => { delete kept[k]; });
+    // The request being admitted may itself be among the oldest: it is then refused, not half-remembered.
+    if (!Object.prototype.hasOwnProperty.call(kept, nonce)) { store.omniNonces = kept; return deny('stale request (replay window exceeded)'); }
+  }
   store.omniNonces = kept;
 } catch (e) { /* static data unavailable (a manual test run) */ }
 
 return pass({ sub: bind ? text(bind.sub) : null });`;
 }
 
-/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways. */
+/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways.
+ *  The reply uses the reply-direction key and the `r2.` prefix (the gateway's `openReply`). */
 export function sealReplyJs(): string {
   return String.raw`// OmniProject reply sealing — GENERATED, do not edit. A sealed request gets a sealed reply.
 const reply = $input.first().json;
@@ -179,9 +198,9 @@ if (!auth.sealed) return [{ json: reply }];
 ${PREAMBLE}
 if (problem || !psk) throw new Error('cannot seal the reply: ' + (problem || 'BROKER_PSK is not set on the n8n host'));
 const iv = crypto.randomBytes(12);
-const sealer = crypto.createCipheriv('aes-256-gcm', aesKey(), iv);
+const sealer = crypto.createCipheriv('aes-256-gcm', replyKey(), iv);
 const body = Buffer.concat([sealer.update(JSON.stringify(reply), 'utf8'), sealer.final()]);
-return [{ json: { v: 2, enc: 'p2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
+return [{ json: { v: 2, enc: 'r2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────────────────────
