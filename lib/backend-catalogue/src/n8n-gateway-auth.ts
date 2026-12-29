@@ -157,15 +157,30 @@ if (Math.abs(now - ts) > MAX_AGE_MS) return deny('stale request');
 
 // Single use. Workflow static data persists between production executions; it is not a lock, so under
 // concurrent executions this is best-effort — the freshness window above is the hard bound.
+//
+// Each nonce is remembered against the request's SIGNING time and kept for as long as that request can
+// still pass the freshness check (until ts + MAX_AGE_MS). Keeping it only for MAX_AGE_MS after ARRIVAL
+// forgot a request signed by a clock running ahead while it was still fresh — a replay window.
+// The memory is bounded. When it is full the oldest entries go, and a FLOOR is raised to the newest
+// signing time dropped: nothing signed at or before the floor is accepted again, so a dropped nonce can
+// never be replayed. Under overload this refuses the oldest in-flight requests rather than forgetting them.
 try {
   const store = $getWorkflowStaticData('global');
   const seen = store.omniNonces && typeof store.omniNonces === 'object' ? store.omniNonces : {};
+  const floor = Number(store.omniNonceFloor) || 0;
+  if (ts <= floor) return deny('stale request (replay window exceeded)');
   const kept = {};
   for (const k of Object.keys(seen)) if (now - seen[k] <= MAX_AGE_MS) kept[k] = seen[k];
   if (Object.prototype.hasOwnProperty.call(kept, nonce)) return deny('replayed request');
+  kept[nonce] = ts;
   const keys = Object.keys(kept);
-  if (keys.length >= MAX_NONCES) keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES + 1).forEach((k) => { delete kept[k]; });
-  kept[nonce] = now;
+  if (keys.length > MAX_NONCES) {
+    const dropped = keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES);
+    store.omniNonceFloor = Math.max(floor, kept[dropped[dropped.length - 1]]);
+    dropped.forEach((k) => { delete kept[k]; });
+    // The request being admitted may itself be among the oldest: it is then refused, not half-remembered.
+    if (!Object.prototype.hasOwnProperty.call(kept, nonce)) { store.omniNonces = kept; return deny('stale request (replay window exceeded)'); }
+  }
   store.omniNonces = kept;
 } catch (e) { /* static data unavailable (a manual test run) */ }
 

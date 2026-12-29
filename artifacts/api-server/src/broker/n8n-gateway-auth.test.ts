@@ -376,9 +376,40 @@ test("the nonce memory is bounded and forgets what has aged out", async () => {
   assert.equal(Object.keys(runtime.staticData["omniNonces"] as Json).length, 1, "expired nonces are pruned");
 
   const fresh = Date.now();
-  runtime.staticData = { omniNonces: Object.fromEntries(Array.from({ length: GATEWAY_AUTH_MAX_NONCES + 25 }, (_v, i) => [`n-${i}`, fresh + i])) };
+  runtime.staticData = { omniNonces: Object.fromEntries(Array.from({ length: GATEWAY_AUTH_MAX_NONCES + 25 }, (_v, i) => [`n-${i}`, fresh - 1000 - i])) }; // live, and all signed before the next request
   await (await broker()).listProjects(USER);
   assert.equal(Object.keys(runtime.staticData["omniNonces"] as Json).length, GATEWAY_AUTH_MAX_NONCES, "capped");
+});
+
+test("BRK-6: a request signed by a clock running ahead is remembered until it can no longer be fresh", async () => {
+  // Signed 4 minutes in the future: it stays fresh for 9 minutes from now. The gate must still remember
+  // its nonce 6 minutes from now — remembering it for only 5 minutes after arrival let it replay.
+  const realNow = Date.now;
+  const captured = await captureGatewayRequest();
+  const ahead = realNow() - 4 * 60_000; // run the gate with its clock 4 minutes BEHIND the signer
+  try {
+    Date.now = () => ahead;
+    assert.equal((await post(captured.body, sigHeaders(captured.headers))).status, 200);
+    Date.now = () => ahead + 6 * 60_000; // 6 minutes later on the gate's clock: 2 minutes past the signing time
+    const replay = await post(captured.body, sigHeaders(captured.headers));
+    assert.equal(replay.status, 401);
+    assert.match(String(replay.json["message"]), /replayed/);
+  } finally { Date.now = realNow; }
+});
+
+test("BRK-6: when the nonce memory is full, dropped nonces cannot be replayed (a floor is raised instead)", async () => {
+  const captured = await captureGatewayRequest();
+  assert.equal((await post(captured.body, sigHeaders(captured.headers))).status, 200);
+  const ts = Number(captured.headers["x-omni-ts"]);
+  // Flood the memory with newer live nonces so the captured one is the oldest and gets dropped.
+  const store = runtime.staticData as { omniNonces: Record<string, number>; omniNonceFloor?: number };
+  for (let i = 0; i < GATEWAY_AUTH_MAX_NONCES; i++) store.omniNonces[`flood-${i}`] = ts + 1 + i;
+  await (await broker()).listProjects(USER); // one more admitted request triggers the trim
+  assert.equal(Object.prototype.hasOwnProperty.call(store.omniNonces, captured.headers["x-omni-nonce"]!), false, "the old nonce was dropped");
+  assert.ok((store.omniNonceFloor ?? 0) >= ts, "…and the floor now covers its signing time");
+  const replay = await post(captured.body, sigHeaders(captured.headers));
+  assert.equal(replay.status, 401, "so replaying it is refused even though its nonce is forgotten");
+  assert.match(String(replay.json["message"]), /replay window exceeded/);
 });
 
 // ── Every workflow we ship carries the check ────────────────────────────────────────────────────
