@@ -5,7 +5,7 @@ import nodeCrypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { generateWorkflow, getBackend, withGatewayAuth, GATEWAY_AUTH_NODE, SEAL_REPLY_NODE, GATEWAY_AUTH_MAX_NONCES } from "@workspace/backend-catalogue";
 import { updateSettings } from "../lib/settings";
-import { openPayload, sealPayload } from "../lib/broker-psk";
+import { openReply, sealPayload, sealReply } from "../lib/broker-psk";
 import { signBrokerRequest } from "../lib/broker-hmac";
 import type { ActorContext } from "./types";
 
@@ -96,7 +96,9 @@ after(async () => {
 beforeEach(() => {
   seen.length = 0;
   backendCalls = 0;
-  Object.assign(runtime, { env: { BROKER_PSK: PSK }, staticData: {}, allowCrypto: true, blockEnv: false });
+  // OMNI_BROKER_VERBOSE_REJECT is the operator's set-up switch: with it the 401 says which check refused
+  // the request, which is what most tests below assert on. The default (withheld) has its own tests.
+  Object.assign(runtime, { env: { BROKER_PSK: PSK, OMNI_BROKER_VERBOSE_REJECT: "true" }, staticData: {}, allowCrypto: true, blockEnv: false });
   backendReply = { success: true, data: [{ id: "p1", name: "Programme One" }], message: "ok" };
 });
 
@@ -120,7 +122,8 @@ async function captureGatewayRequestAs(actor: ActorContext): Promise<{ body: str
     req.on("data", (c) => { raw += c; });
     req.on("end", () => {
       captured = { body: raw, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) };
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ success: true, data: [] }));
+      // Reply the way a conformant broker does under PSK — sealed. The gateway refuses a plaintext reply.
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ v: 1, enc: sealReply(JSON.stringify({ success: true, data: [] })) }));
     });
   });
   await new Promise<void>((r) => tap.listen(0, () => r()));
@@ -162,7 +165,7 @@ test("a write is served too, and its reply is sealed on the way back", async () 
   const [replyOnWire] = runCode(SEAL_JS, backendReply, { [GATEWAY_AUTH_NODE]: { omniAuth: { ok: true, sealed: true } } });
   assert.deepEqual(Object.keys(replyOnWire!), ["v", "enc"]);
   assert.ok(!JSON.stringify(replyOnWire).includes("Ship it"), "reply body is ciphertext");
-  assert.deepEqual(JSON.parse(openPayload(replyOnWire!["enc"] as string)!), backendReply, "…that the gateway's own opener accepts");
+  assert.deepEqual(JSON.parse(openReply(replyOnWire!["enc"] as string)!), backendReply, "…that the gateway's own opener accepts");
 
   const project = await (await broker()).createProject(USER, { name: "Ship it" } as never);
   assert.equal((project as unknown as Json)["id"], "proj-9");
@@ -238,7 +241,7 @@ test("the probe flag is the gate's alone: only a real probe carries it, and a si
     const r = await post({ v: 1, enc: sealPayload(JSON.stringify(envelope)) }, { "x-omniproject-enc": "p2" });
     assert.equal(r.status, 200);
     assert.equal(seen.at(-1)!.auth["probe"], true);
-    assert.deepEqual(JSON.parse(openPayload(r.json["enc"] as string)!), { success: true, data: { action: "delete_issue", verified: true }, message: "verify ok" });
+    assert.deepEqual(JSON.parse(openReply(r.json["enc"] as string)!), { success: true, data: { action: "delete_issue", verified: true }, message: "verify ok" });
   }
   assert.equal(backendCalls, 1, "still only the one signed call");
 
@@ -375,9 +378,40 @@ test("the nonce memory is bounded and forgets what has aged out", async () => {
   assert.equal(Object.keys(runtime.staticData["omniNonces"] as Json).length, 1, "expired nonces are pruned");
 
   const fresh = Date.now();
-  runtime.staticData = { omniNonces: Object.fromEntries(Array.from({ length: GATEWAY_AUTH_MAX_NONCES + 25 }, (_v, i) => [`n-${i}`, fresh + i])) };
+  runtime.staticData = { omniNonces: Object.fromEntries(Array.from({ length: GATEWAY_AUTH_MAX_NONCES + 25 }, (_v, i) => [`n-${i}`, fresh - 1000 - i])) }; // live, and all signed before the next request
   await (await broker()).listProjects(USER);
   assert.equal(Object.keys(runtime.staticData["omniNonces"] as Json).length, GATEWAY_AUTH_MAX_NONCES, "capped");
+});
+
+test("BRK-6: a request signed by a clock running ahead is remembered until it can no longer be fresh", async () => {
+  // Signed 4 minutes in the future: it stays fresh for 9 minutes from now. The gate must still remember
+  // its nonce 6 minutes from now — remembering it for only 5 minutes after arrival let it replay.
+  const realNow = Date.now;
+  const captured = await captureGatewayRequest();
+  const ahead = realNow() - 4 * 60_000; // run the gate with its clock 4 minutes BEHIND the signer
+  try {
+    Date.now = () => ahead;
+    assert.equal((await post(captured.body, sigHeaders(captured.headers))).status, 200);
+    Date.now = () => ahead + 6 * 60_000; // 6 minutes later on the gate's clock: 2 minutes past the signing time
+    const replay = await post(captured.body, sigHeaders(captured.headers));
+    assert.equal(replay.status, 401);
+    assert.match(String(replay.json["message"]), /replayed/);
+  } finally { Date.now = realNow; }
+});
+
+test("BRK-6: when the nonce memory is full, dropped nonces cannot be replayed (a floor is raised instead)", async () => {
+  const captured = await captureGatewayRequest();
+  assert.equal((await post(captured.body, sigHeaders(captured.headers))).status, 200);
+  const ts = Number(captured.headers["x-omni-ts"]);
+  // Flood the memory with newer live nonces so the captured one is the oldest and gets dropped.
+  const store = runtime.staticData as { omniNonces: Record<string, number>; omniNonceFloor?: number };
+  for (let i = 0; i < GATEWAY_AUTH_MAX_NONCES; i++) store.omniNonces[`flood-${i}`] = ts + 1 + i;
+  await (await broker()).listProjects(USER); // one more admitted request triggers the trim
+  assert.equal(Object.prototype.hasOwnProperty.call(store.omniNonces, captured.headers["x-omni-nonce"]!), false, "the old nonce was dropped");
+  assert.ok((store.omniNonceFloor ?? 0) >= ts, "…and the floor now covers its signing time");
+  const replay = await post(captured.body, sigHeaders(captured.headers));
+  assert.equal(replay.status, 401, "so replaying it is refused even though its nonce is forgotten");
+  assert.match(String(replay.json["message"]), /replay window exceeded/);
 });
 
 // ── Every workflow we ship carries the check ────────────────────────────────────────────────────
@@ -387,4 +421,59 @@ test("wrapping is idempotent and only refreshes the check's source", () => {
   const again = withGatewayAuth(workflow, () => `extra-${n++}`);
   assert.equal(n, 0, "no new nodes for an already-wrapped workflow");
   assert.deepEqual(again, workflow);
+});
+
+// ── Security audit BRK-10: what the gate gives away, and a retired key version ─────────────────────
+test("BRK-10: by default a refusal does not say which check refused it", async () => {
+  runtime.env = { BROKER_PSK: PSK }; // no OMNI_BROKER_VERBOSE_REJECT — the shipped default
+  const plain = await post({ action: "list_projects", payload: {} });
+  process.env["BROKER_PSK"] = "an-attackers-guess-at-the-key";
+  let enc: string;
+  try { enc = sealPayload(JSON.stringify({ action: "list_projects", payload: {} })); }
+  finally { process.env["BROKER_PSK"] = PSK; }
+  const wrongKey = await post({ v: 2, enc });
+  const { body, headers } = await captureGatewayRequest();
+  assert.equal((await post(body, sigHeaders(headers))).status, 200);
+  const replay = await post(body, sigHeaders(headers));
+  const forged = await post(body, { ...sigHeaders(headers), "x-omni-sig": "0".repeat(64) });
+  for (const r of [plain, wrongKey, replay, forged]) {
+    assert.equal(r.status, 401);
+    assert.equal(r.json["message"], "gateway authentication failed", "the same words for every refusal");
+    assert.deepEqual(r.json["omniAuth"], { ok: false });
+  }
+});
+
+test("BRK-10: a host that is itself misconfigured still names the missing piece", async () => {
+  runtime.env = {};
+  assert.match(String((await post({ action: "list_projects" })).json["message"]), /BROKER_PSK is not set/);
+  runtime.env = { BROKER_PSK: PSK };
+  runtime.allowCrypto = false;
+  assert.match(String((await post({ action: "list_projects" })).json["message"]), /NODE_FUNCTION_ALLOW_BUILTIN=crypto/);
+});
+
+test("BRK-10: OMNI_BROKER_MIN_KEY_VERSION retires a broker-key version on the n8n side", async () => {
+  const { body, headers } = await captureGatewayRequest(); // signed under the gateway's current version, 1
+  runtime.env = { BROKER_PSK: PSK, OMNI_BROKER_VERBOSE_REJECT: "true", OMNI_BROKER_MIN_KEY_VERSION: "2" };
+  const refused = await post(body, sigHeaders(headers));
+  assert.equal(refused.status, 401);
+  assert.match(String(refused.json["message"]), /retired key version/);
+  assert.equal(backendCalls, 0);
+  runtime.env = { BROKER_PSK: PSK, OMNI_BROKER_MIN_KEY_VERSION: "1" };
+  assert.equal((await post(body, sigHeaders(headers))).status, 200, "the current version passes; the refused attempt consumed nothing");
+});
+
+test("BRK-10: `Seal reply` seals by KEY when it cannot read the gate's verdict (a renamed gate node)", () => {
+  // A long marker: the sealed text is random base64url, so a two-character id would turn up in it by
+  // chance every few dozen runs.
+  const answer = { success: true, data: [{ id: "plaintext-marker-project-0001" }], message: "ok" };
+  // The lookup of the gate node fails: with a key on the host the reply is sealed anyway…
+  const [sealed] = runCode(SEAL_JS, answer, {});
+  assert.equal(typeof sealed!["enc"], "string");
+  assert.match(String(sealed!["enc"]), /^r2\./);
+  assert.equal(JSON.stringify(sealed).includes("plaintext-marker-project-0001"), false, "no plaintext in the reply");
+  // …an unsealed (dev) conversation the gate vouched for is still answered in plaintext…
+  assert.deepEqual(runCode(SEAL_JS, answer, { [GATEWAY_AUTH_NODE]: { omniAuth: { ok: true, sealed: false } } })[0], answer);
+  // …and a host with no key has nothing to seal with.
+  runtime.env = {};
+  assert.deepEqual(runCode(SEAL_JS, answer, {})[0], answer);
 });

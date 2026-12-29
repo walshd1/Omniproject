@@ -33,9 +33,9 @@ test("NODE_ENV=production with the literal dev-default secret is still refused",
 });
 
 test("NODE_ENV=production with a real secret is accepted", () => {
-  const r = evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: "a-strong-random-secret" });
+  const r = evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: "a-strong-random-secret-of-real-length" });
   assert.equal(r.ok, true);
-  assert.equal(r.secret, "a-strong-random-secret");
+  assert.equal(r.secret, "a-strong-random-secret-of-real-length");
 });
 
 test("a publicly-known committed placeholder secret is refused in production (not just the one dev constant)", () => {
@@ -70,7 +70,7 @@ test("real OIDC configured + a genuinely strong secret set (NODE_ENV not 'produc
   const r = evaluateSessionSecret({
     NODE_ENV: "staging",
     OIDC_ISSUER_URL: "https://idp.example.com",
-    SESSION_SECRET: "a-strong-random-secret",
+    SESSION_SECRET: "a-strong-random-secret-of-real-length",
   });
   assert.equal(r.ok, true);
 });
@@ -148,7 +148,34 @@ test("resolveSessionSecret throws with a message naming the specific signal", ()
 test("resolveSessionSecret returns the secret when the guard passes", () => {
   assert.equal(resolveSessionSecret({ NODE_ENV: "development" }), DEV_SESSION_SECRET);
   assert.equal(
-    resolveSessionSecret({ NODE_ENV: "production", SESSION_SECRET: "a-strong-random-secret" }),
-    "a-strong-random-secret",
+    resolveSessionSecret({ NODE_ENV: "production", SESSION_SECRET: "a-strong-random-secret-of-real-length" }),
+    "a-strong-random-secret-of-real-length",
   );
+});
+
+// ── Security audit SECRET-2: a real but short secret is refused, not just reported ──────────────────
+test("SECRET-2: a short secret is refused on a production-like deployment, and says how to replace it safely", async () => {
+  const { sessionSecretTooShort, SESSION_SECRET_MIN_LENGTH } = await import("./session-secret-guard");
+  const short = "x".repeat(SESSION_SECRET_MIN_LENGTH - 1);
+  const r = evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: short });
+  assert.equal(r.ok, false);
+  assert.equal(r.problem, "short");
+  assert.throws(() => resolveSessionSecret({ NODE_ENV: "production", SESSION_SECRET: short }), /at least 32 are required.*AT_REST_SECRET.*SESSION_SECRET_ALLOW_SHORT/s);
+  // Production signals count exactly as they do for a default secret.
+  assert.equal(evaluateSessionSecret({ NODE_ENV: "staging", OIDC_ISSUER_URL: "https://idp.example.com", SESSION_SECRET: short }).ok, false);
+  // Exactly at the floor is fine.
+  assert.equal(evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: "x".repeat(SESSION_SECRET_MIN_LENGTH) }).ok, true);
+  // The override is explicit and exact.
+  assert.equal(evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: short, SESSION_SECRET_ALLOW_SHORT: "true" }).ok, true);
+  assert.equal(evaluateSessionSecret({ NODE_ENV: "production", SESSION_SECRET: short, SESSION_SECRET_ALLOW_SHORT: "1" }).ok, false);
+  assert.equal(sessionSecretTooShort(short, {}), true);
+  // A development instance is not refused (the self-check still reports it).
+  assert.equal(evaluateSessionSecret({ NODE_ENV: "development", SESSION_SECRET: short }).ok, true);
+});
+
+test("SECRET-2: an instance with local accounts refuses a short secret too", async () => {
+  const { assertSessionSecretForLocalPrincipals } = await import("./session-secret-guard");
+  assert.throws(() => assertSessionSecretForLocalPrincipals(true, { SESSION_SECRET: "only-twenty-chars-xx" }), /at least 32 are required/);
+  assert.doesNotThrow(() => assertSessionSecretForLocalPrincipals(true, { SESSION_SECRET: "only-twenty-chars-xx", SESSION_SECRET_ALLOW_SHORT: "true" }));
+  assert.doesNotThrow(() => assertSessionSecretForLocalPrincipals(false, { SESSION_SECRET: "only-twenty-chars-xx" }));
 });

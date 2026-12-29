@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * GET is any-authed; PUT is admin + validated (sanitizeLoggingSync: url + warranty-ack before enable → 400).
  * Enabling REDUCES the posture → held for a signed sign-off (202 + pending); disabling strengthens → 200.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "logging-sync-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

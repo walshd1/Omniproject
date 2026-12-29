@@ -272,4 +272,19 @@ describe("EnvironmentsStep", () => {
     expect(await findByText("Couldn't roll back")).toBeInTheDocument();
     expect(await findByText("failed")).toBeInTheDocument();
   });
+
+  it("a rollback held for sign-off says so and leaves the store as it was", async () => {
+    mockEnvFetch(store, {
+      "POST /api/setup/rollback": { body: { pending: { proposalId: "p-1", relaxes: ["brokerUrl", "approvalBindings"] }, message: "needs sign-off" } },
+    });
+    renderWithProviders(<><EnvironmentsStep isAdmin /><Toaster /></>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Roll back to last known-good/i }));
+    await user.click(await screen.findByRole("button", { name: "Roll back" }));
+    expect(await screen.findByText("Rollback waiting for sign-off")).toBeInTheDocument();
+    expect(screen.getByText(/brokerUrl, approvalBindings/)).toBeInTheDocument();
+    expect(screen.queryByText("Rolled back")).toBeNull();
+    // The view still shows the environments it loaded — a held response is not mistaken for a StoreView.
+    expect(screen.getByRole("heading", { name: "Environments & rollback" })).toBeInTheDocument();
+  });
 });

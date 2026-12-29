@@ -54,11 +54,15 @@ function master(name: string): string {
     broker: process.env["BROKER_PSK"]?.trim(),
     audit: process.env["AUDIT_KEY"]?.trim(),
   };
+  // BROKER_PSK is shared with the broker (n8n holds it, as does anyone who can edit a workflow there), so
+  // it may only ever be the master for the `broker` key. It used to sit ahead of SESSION_SECRET in this
+  // fallback for EVERY name: with AUDIT_KEY and PROVENANCE_KEY unset — every shipped profile — the audit
+  // chain's key was derivable by the broker, which could then rewrite the audit trail and have it verify
+  // (security audit AUDITKEY-1). Gateway-only keys now fall back to gateway-only secrets.
+  const gatewayOnly = process.env["PROVENANCE_KEY"]?.trim() || process.env["SESSION_SECRET"]?.trim();
   return (
     perName[name] ||
-    process.env["PROVENANCE_KEY"]?.trim() ||
-    process.env["BROKER_PSK"]?.trim() ||
-    process.env["SESSION_SECRET"]?.trim() ||
+    gatewayOnly ||
     "omni-key-registry-dev-master-not-for-production"
   );
 }
@@ -71,6 +75,23 @@ export function currentVersion(name: string): number {
 /** Is this version of a key still active (not revoked)? */
 export function isActive(name: string, version: number): boolean {
   return !state(name).revoked.has(version);
+}
+
+/**
+ * Advance a key to at least `version`, retiring every version below it. ADVANCE-ONLY: a lower or equal
+ * version changes nothing. A key's version only ever moves by revocation, so a durable artefact that
+ * proves the key reached version N (the audit chain's head records the version that sealed it) is
+ * proof that versions below N were revoked — which is how a revocation survives a restart on a
+ * deployment that persists the artefact but not the registry (security audit AUDITKEY-1). Returns
+ * whether anything changed.
+ */
+export function advanceKeyVersion(name: KeyName, version: number): boolean {
+  if (!Number.isInteger(version) || version < 1 || version > 1_000_000) return false;
+  const s = state(name);
+  if (version <= s.version) return false;
+  for (let v = s.version; v < version; v++) s.revoked.add(v);
+  s.version = version;
+  return true;
 }
 
 /** Derive the signing material for a key version (hex). */

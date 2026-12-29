@@ -121,7 +121,7 @@ test("the ACR attribute is surfaced only when SAML_ACR_ATTR is configured", () =
   assert.equal("acr" in withoutAcr, false);
 });
 
-test("replay protection: 'ifPresent' by default single-replica; 'always' when forced; OFF for multi-replica-no-Redis", () => {
+test("replay protection: 'ifPresent' by default single-replica; 'always' when forced; REFUSED for a declared fleet with no Redis", () => {
   delete process.env["SAML_STRICT_REPLAY"];
   delete process.env["REDIS_URL"];
   // Single-replica default (redirect + ACS hit the same process): protect SP-initiated login by
@@ -139,11 +139,20 @@ test("replay protection: 'ifPresent' by default single-replica; 'always' when fo
   assert.deepEqual(replayProtection(), {});
   delete process.env["SAML_STRICT_REPLAY"];
 
-  // A declared fleet (REDIS_URL) whose Redis isn't actually up (ioredis absent in CI) ⇒ OFF, so a
-  // cross-replica ACS can't fail-close a legitimate SP-initiated login; the fleet-readiness gate covers it.
+  // A declared fleet (REDIS_URL) whose Redis isn't actually up (ioredis absent in CI): there is no
+  // correct mode to pick, so SAML sign-in is refused instead of running unbound (security audit AUTHN-9)…
   process.env["REDIS_URL"] = "redis://localhost:6379";
-  assert.deepEqual(replayProtection(), {});
-  delete process.env["REDIS_URL"];
+  try {
+    assert.throws(() => replayProtection(), (err: Error) => err.name === "SamlReplayUnavailableError" && /SAML_STRICT_REPLAY=1/.test(err.message));
+    // …unless the operator has chosen: bound with a per-replica cache, or knowingly unbound.
+    process.env["SAML_STRICT_REPLAY"] = "1";
+    assert.equal(replayProtection()["validateInResponseTo"], "always");
+    process.env["SAML_STRICT_REPLAY"] = "0";
+    assert.deepEqual(replayProtection(), {});
+  } finally {
+    delete process.env["SAML_STRICT_REPLAY"];
+    delete process.env["REDIS_URL"];
+  }
 });
 
 // ── Audit SAML-1: the verified assertion's AuthnInstant, and ForceAuthn as a CONSTRUCTOR option ──
@@ -204,4 +213,28 @@ test("the step-up AuthnRequest comes from an instance CONSTRUCTED with forceAuth
     assert.deepEqual(strip(built[0]!), strip(built[1]!));
     assert.equal(built[0]!["wantAssertionsSigned"], true);
   } finally { __setSamlCtorForTest(null); }
+});
+
+// ── Security audit AUTHN-9: a declared fleet with no working shared state refuses SAML sign-in ──────
+test("AUTHN-9: with REDIS_URL set but no Redis, SAML sign-in and the ACS are refused — and work again once it is resolved", async () => {
+  class Fake {
+    async getAuthorizeUrlAsync(): Promise<string> { return "https://idp.example.com/sso"; }
+    async validatePostResponseAsync(): Promise<{ profile: null; loggedOut: boolean }> { return { profile: null, loggedOut: false }; }
+  }
+  __setSamlCtorForTest(Fake as never);
+  delete process.env["SAML_STRICT_REPLAY"];
+  process.env["REDIS_URL"] = "redis://localhost:6379"; // declared; shared state in this process is not Redis-backed
+  try {
+    const refused = (err: Error) => err.name === "SamlReplayUnavailableError";
+    await assert.rejects(samlLoginUrl("/"), refused);
+    await assert.rejects(samlLoginUrl("/", { forceAuthn: true }), refused);
+    await assert.rejects(validateSamlResponse("PHNhbWw+"), refused, "the ACS refuses before looking at the assertion");
+    // The refusal is not cached: the operator's explicit choice takes effect on the next sign-in.
+    process.env["SAML_STRICT_REPLAY"] = "1";
+    assert.equal(await samlLoginUrl("/"), "https://idp.example.com/sso");
+  } finally {
+    delete process.env["SAML_STRICT_REPLAY"];
+    delete process.env["REDIS_URL"];
+    __setSamlCtorForTest(null);
+  }
 });

@@ -47,18 +47,14 @@ permissions:
 # docker-image, accessibility, deploy-lint, dependency-scan, secret-scan, taint-scan.
 # ─────────────────────────────────────────────────────────────────────────────────────────────
 #
-# PNPM VERSION POLICY (float on next, pin on main)
-#   Every `pnpm/action-setup` below resolves its version from the branch (any event on `main`, or a PR
-#   whose base is `main`):
-#     main line  → PINNED '11.8.0' — reproducible releases.
-#     everything else (next + feature-branch PRs) → 'latest'  — next continuously exercises the
-#                                                                          newest pnpm, so a breaking pnpm
-#                                                                          release is caught on next, never
-#                                                                          on a release. The Dockerfile (the
-#                                                                          shipped image = the main line) stays
-#                                                                          pinned to the same '11.8.0'.
-#   Bump the pinned version in ONE place — the literal in the expression below — and mirror it in the
-#   Dockerfile. (A float-only failure on next means "latest pnpm broke us"; investigate before bumping main.)
+# PNPM VERSION POLICY (pinned everywhere)
+#   Every `pnpm/action-setup` below installs the SAME exact version, on every branch and event, and the
+#   Dockerfile installs that version too. pnpm runs with the repository checked out and decides what gets
+#   installed, so a floating `latest` is unreviewed code in the build: a compromised or simply broken
+#   pnpm release would run on every pull request the day it shipped (security audit CI-4).
+#   A new pnpm is adopted the way any dependency is: one pull request that changes the literal in every
+#   workflow and in the Dockerfile, which CI then tests. `guard-workflows` fails if they disagree or if
+#   any of them floats.
 
 jobs:
   # HARD-RULE guard that makes the lighter `main` gate safe: main must only ever be a promotion of
@@ -90,13 +86,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # pnpm version follows the branch (see PNPM VERSION POLICY above): PINNED on the main line
-      # (mirrors the Dockerfile's builder stage — what actually ships), FLOATING 'latest' on next +
-      # PRs so the newest pnpm is exercised before it can reach a release. Node stays pinned on both.
+      # pnpm is pinned to one exact version on every branch (see PNPM VERSION POLICY above), the same
+      # one the Dockerfile's builder stage installs. Node is pinned too.
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
@@ -134,7 +129,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -179,7 +174,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -227,7 +222,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -264,7 +259,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -292,7 +287,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -502,7 +497,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -598,7 +593,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -671,7 +666,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 26
@@ -689,9 +684,9 @@ jobs:
       - name: Install browser tooling (throwaway, off-lockfile)
         run: |
           mkdir -p /tmp/a11y
-          # Pin playwright to the repo's @playwright/test version (1.61.1) instead of floating to
-          # latest; axe-core bounded to its stable 4.x line. Reduces the off-lockfile drift surface.
-          cd /tmp/a11y && npm init -y >/dev/null && npm i playwright@1.61.1 axe-core@^4.10
+          # Exact versions, matching the lockfile's (@playwright/test 1.61.1, axe-core 4.14.1): an
+          # off-lockfile install with a range would run whatever was published last.
+          cd /tmp/a11y && npm init -y >/dev/null && npm i --ignore-scripts playwright@1.61.1 axe-core@4.14.1
           ./node_modules/.bin/playwright install --with-deps chromium
 
       - name: Scan
@@ -761,7 +756,7 @@ jobs:
           # ACCEPT_DEMO_AUTH=1: the boot-time security self-check refuses to start with
           # OIDC unset (demo-auth-in-prod) unless this is set — this smoke test IS demo mode.
           docker run -d --name omni -p 3000:3000 \
-            -e SESSION_SECRET=ci-smoke-secret-not-for-prod \
+            -e SESSION_SECRET="$(openssl rand -hex 32)" \
             -e ACCEPT_DEMO_AUTH=1 \
             omni-shell:ci
           for _ in $(seq 1 30); do
@@ -790,7 +785,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 26
@@ -808,7 +803,7 @@ jobs:
         # throwaway NODE_PATH so the workspace tree + lockfile are untouched.
         run: |
           tmp="$(mktemp -d)"
-          ( cd "$tmp" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund --no-package-lock semver@7 >/dev/null 2>&1 )
+          ( cd "$tmp" && npm init -y >/dev/null 2>&1 && npm install --ignore-scripts --no-audit --no-fund --no-package-lock semver@7.8.6 >/dev/null 2>&1 )
           NODE_PATH="$tmp/node_modules" node scripts/ci/audit-advisories.mjs
 
       - name: Generate dependency + licence SBOM inventory
@@ -868,7 +863,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     container:
-      image: semgrep/semgrep:1.90.0
+      # Tag AND digest: the job's whole filesystem is this image, and a tag can be re-pointed.
+      image: semgrep/semgrep:1.90.0@sha256:7b625711ba9b6d1a543e308967b18c01b59932490a5536a06422666474bf6ee4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Semgrep (repo-local rules)
@@ -900,7 +896,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: "${{ (github.ref_name == 'main' || github.base_ref == 'main') && '11.8.0' || 'latest' }}"
+          version: "11.8.0"
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:

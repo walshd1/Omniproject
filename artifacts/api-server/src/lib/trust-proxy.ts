@@ -41,3 +41,30 @@ export function forwardedForChain(req: { headers: Record<string, unknown> }, hea
   if (typeof raw !== "string") return [];
   return raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
 }
+
+/** One `X-Forwarded-For` entry with any source PORT removed: `203.0.113.9:50123` → `203.0.113.9`,
+ *  `[2001:db8::1]:443` → `2001:db8::1`. A bare IPv4 or IPv6 address is returned unchanged. */
+export function stripForwardedPort(entry: string): string {
+  const v = entry.trim();
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(v);
+  if (bracketed) return bracketed[1]!;
+  const v4 = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(v);
+  return v4 ? v4[1]! : v;
+}
+
+/**
+ * Express middleware: rewrite `X-Forwarded-For` so every entry is a bare address.
+ *
+ * Azure Application Gateway (the chart's AKS overlay) writes each hop as `<ip>:<port>`. Express hands
+ * that string back as `req.ip` untouched, so every new TCP connection from one client — a new source
+ * port — was a new address to the login throttle, the travel check and the audit trail (security audit
+ * PROXY-2). Mount it before anything reads `req.ip`. It changes no trust decision: which entry is
+ * believed is still `TRUST_PROXY`'s hop count.
+ */
+export function normaliseForwardedFor(req: { headers: Record<string, unknown> }, _res: unknown, next: () => void): void {
+  const raw = req.headers["x-forwarded-for"];
+  if (typeof raw === "string" && (raw.includes(":") || raw.includes("["))) {
+    req.headers["x-forwarded-for"] = raw.split(",").map(stripForwardedPort).join(", ");
+  }
+  next();
+}

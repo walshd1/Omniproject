@@ -103,3 +103,18 @@ test("CSRF_DISABLED short-circuits the guard", () => {
   process.env["CSRF_DISABLED"] = "1";
   assert.equal(run({ session: true, origin: "https://evil.example" }).passed, true);
 });
+
+test("AUTHN-11: a cross-site sign-in is rejected even though no session exists yet (login CSRF)", () => {
+  process.env["PUBLIC_URL"] = "https://app.example.com";
+  for (const path of ["/api/auth/local", "/api/auth/local/bootstrap", "/api/auth/magic/request", "/API/Auth/Local/"]) {
+    assert.deepEqual(run({ path, session: false, origin: "https://evil.example", secFetch: "cross-site" }), { status: 403, passed: false }, path);
+    assert.equal(run({ path, session: false, referer: "https://evil.example/x.html" }).status, 403, `${path} (Referer only)`);
+  }
+  // Our own page, and a non-browser client that announces no origin, still sign in.
+  assert.equal(run({ path: "/api/auth/local", session: false, origin: "https://app.example.com", secFetch: "same-origin" }).passed, true);
+  assert.equal(run({ path: "/api/auth/local", session: false }).passed, true);
+  // An identity provider posts the SAML response from ITS origin: that endpoint is not a form sign-in.
+  assert.equal(run({ path: "/api/auth/saml/callback", session: false, origin: "https://idp.example.net" }).passed, true);
+  // Other session-less callers (webhooks, API tokens) are untouched.
+  assert.equal(run({ path: "/api/notifications/ingest", session: false, origin: "https://n8n.example.net" }).passed, true);
+});

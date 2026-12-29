@@ -19,8 +19,16 @@ import { REPO_ROOT } from "./lib/repo-root";
 const DIR = path.join(REPO_ROOT, ".github/workflows");
 const files = fs.readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f)).sort();
 
-interface Step { name?: string; uses?: string; run?: string; env?: Record<string, unknown> }
-interface Workflow { jobs?: Record<string, { steps?: Step[]; uses?: string }> }
+interface Step { name?: string; uses?: string; run?: string; env?: Record<string, unknown>; with?: Record<string, unknown> }
+interface Workflow { jobs?: Record<string, { steps?: Step[]; uses?: string; container?: string | { image?: string }; services?: Record<string, { image?: string }> }> }
+/** Every image a job runs IN or BESIDE (`container:` / `services:`), with where it is declared. */
+const jobImages = files.flatMap((file) => {
+  const wf = parse(fs.readFileSync(path.join(DIR, file), "utf8")) as Workflow;
+  return Object.entries(wf.jobs ?? {}).flatMap(([job, j]) => [
+    ...(j.container ? [{ at: `${file} › ${job} › container`, image: typeof j.container === "string" ? j.container : j.container.image ?? "" }] : []),
+    ...Object.entries(j.services ?? {}).map(([name, svc]) => ({ at: `${file} › ${job} › services.${name}`, image: svc.image ?? "" })),
+  ]);
+});
 const steps = files.flatMap((file) => {
   const wf = parse(fs.readFileSync(path.join(DIR, file), "utf8")) as Workflow;
   return Object.entries(wf.jobs ?? {}).flatMap(([job, j]) => (j.steps ?? []).map((step) => ({ file, job, step })));
@@ -86,4 +94,41 @@ test("CI-3: the values moved into env are quoted where the shell uses them", () 
       }
     }
   }
+});
+
+test("CI-4: a job container or service image is pinned by digest, not only by tag", () => {
+  assert.ok(jobImages.length >= 1, "the guard sees at least the taint-scan container");
+  const loose = jobImages.filter((i) => !/@sha256:[0-9a-f]{64}$/.test(i.image)).map((i) => `${i.at} → ${i.image}`);
+  assert.deepEqual(loose, [], "append @sha256:<digest> (keep the tag for readability)");
+});
+
+test("CI-4: an off-lockfile npm install names exact versions and runs no install scripts", () => {
+  // `npm ci` installs from a committed lockfile and is fine. `npm i <pkg>` / `npm install <pkg>` resolves
+  // at run time: a range or a bare name runs whatever was published last, with the job's permissions.
+  const installs = steps.flatMap((s) => [...(s.step.run ?? "").matchAll(/\bnpm (?:i|install)\b([^\n&|;)]*)/g)].map((m) => ({ s, args: m[1]!.trim().split(/\s+/).filter(Boolean) })));
+  assert.ok(installs.length >= 2, "the guard sees the throwaway installs");
+  for (const { s, args } of installs) {
+    const pkgs = args.filter((a) => !a.startsWith("-") && !a.startsWith(">") && !/^\d?>/.test(a));
+    if (pkgs.length === 0) continue; // a lockfile install of the current directory
+    assert.ok(args.includes("--ignore-scripts"), `${where(s)}: add --ignore-scripts`);
+    for (const p of pkgs) assert.match(p, /^(@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+$/, `${where(s)}: pin ${p} to an exact version`);
+  }
+});
+
+test("CI-4: pnpm is one exact version on every branch — in every workflow and in the Dockerfile", () => {
+  // pnpm runs with the repository checked out and decides what is installed. `latest`, a range, or an
+  // expression that picks a version by branch is code nobody reviewed, running in CI the day it ships.
+  const setups = steps.filter((s) => typeof s.step.uses === "string" && s.step.uses.startsWith("pnpm/action-setup@"));
+  assert.ok(setups.length >= 10, `the guard sees the pnpm installs (${setups.length})`);
+  const versions = new Set<string>();
+  for (const s of setups) {
+    const version = String(s.step.with?.["version"] ?? "");
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${where(s)}: pin pnpm to an exact version (found "${version}")`);
+    versions.add(version);
+  }
+  const dockerfile = fs.readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8");
+  const shipped = [...dockerfile.matchAll(/npm install -g pnpm@(\S+)/g)].map((m) => m[1]!);
+  assert.ok(shipped.length >= 1, "the Dockerfile installs pnpm by version");
+  for (const v of shipped) versions.add(v);
+  assert.equal(versions.size, 1, `one pnpm version everywhere, found: ${[...versions].join(", ")}`);
 });

@@ -6,19 +6,26 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
-## [0.10.0] — 2026-12-24
+## [0.10.0] — 2026-12-29
 
 A **security-hardening** release. It closes every remaining finding from the November 2026 security
-audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)), puts the
-n8n gateway-authentication gate under test against a real n8n on every pull request, and adds one
-backend.
+audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) and the
+findings of a second audit in December
+([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md): one Critical, ten
+High, sixteen Medium, sixteen Low); that document also lists the bounded behaviour some fixes leave. It
+also puts the n8n gateway-authentication gate under test against a real n8n on every
+pull request, and adds one backend.
 
-**Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because three
+**Upgrade notes — action required.** This is a minor bump (pre-1.0: breaking → minor) because these
 changes need operator or client action:
 
 - **n8n deployments.** Set the same `BROKER_PSK` on the gateway and on n8n, set
   `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` on n8n, and
   **re-import** your workflow. The bundled compose files now refuse to start without `BROKER_PSK`.
+  Requests and replies are both sealed, replies under their own key (`r2.` tokens, HKDF info
+  `broker-psk/v2/reply`). If you ran a pre-release build from `next`, a workflow imported from it
+  replies under the request key and is refused: re-import, or set `BROKER_ALLOW_LEGACY_REPLY_KEY=true`
+  on the gateway for the changeover and remove it afterwards.
 - **Second-factor enrolment.** Enrolling a passkey or TOTP authenticator needs a fresh login or
   step-up; a stale session gets `403 { code: "reauth_required" }`. Passkey enrolment is now a
   two-call WebAuthn ceremony (`POST /approvals/passkey/options`, then `POST /approvals/passkey`);
@@ -26,6 +33,103 @@ changes need operator or client action:
   `WEBAUTHN_ORIGIN`. Passkeys already enrolled keep working.
 - **Behind a reverse proxy.** Set `TRUST_PROXY` (the Traefik compose and the k8s manifest now do).
   Never set it on a directly exposed port.
+- **Custom brokers under `BROKER_PSK`.** The gateway refuses a reply that is not sealed with the reply
+  key, and the reference broker refuses a request that is not sealed and signed. A hand-built broker
+  must seal replies as `docs/BROKER-HTTP-BINDING.md` §2a now specifies; one that can only reply in
+  plaintext needs `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the gateway, and a reference-broker caller that
+  cannot sign needs `BROKER_REQUIRE_SIG=false` on the broker.
+- **Adding a sign-in factor.** Once an account has a passkey or an authenticator app, adding another
+  needs one it already has (`403 { code: "factor_required" }` otherwise) — the password alone is no
+  longer enough. The way back in after losing a factor is a single-use recovery code: authenticator
+  enrolment already issued them, and the account's **first passkey now returns ten as well, shown
+  once**. Accounts that enrolled a passkey before this release have none: use **New recovery codes** in
+  Settings (or `POST /auth/recovery/regenerate`) after confirming with the passkey. Clients must display `recoveryCodes` from
+  `POST /approvals/passkey` when present.
+- **Audit and provenance keys.** With `AUDIT_KEY` and `PROVENANCE_KEY` unset and `BROKER_PSK` set, these
+  keys were derived from `BROKER_PSK`; they now derive from `SESSION_SECRET`. Audit seals written before
+  the upgrade stop verifying. Set `AUDIT_KEY` to a dedicated secret going forward; to keep verifying an
+  old chain, verify it with `AUDIT_KEY` set to the old `BROKER_PSK` value.
+- **Local users.** Creating, editing or deleting a user, and setting a password, need a recent sign-in
+  (`403 { code: "reauth_required" }` otherwise). The last active admin cannot be removed or demoted
+  (`409 { code: "last_admin" }`). A deployment that has ever had a local user no longer falls back to
+  demo sign-in if the roster is emptied; to return to demo mode deliberately, remove
+  `artifacts/users/org.json` from the config directory.
+- **Restores and rollbacks.** Full restore, portable restore, version rollback and environment
+  activate/promote hold any security-relaxing setting for sign-off and answer `202 { pending }` (or list
+  the held keys in `pending`) instead of applying it.
+- **Approval redirect** needs a step-up (`403 { code: "step_up_required" }`).
+- **Personal tasks** are matched to their owner by `sub` or email. If your backend names assignees only
+  by display name, set `TASK_OWNER_MATCH_NAME=true`.
+- **Attachments.** `POST /attachments/:roomId` accepts only a `storageKey` issued to the caller for that
+  room by `…/upload-ticket`, once. Malformed room ids are a 400.
+- **Slim compose profile binds to `127.0.0.1`.** It runs demo sign-in (everyone is admin), so it is no
+  longer published on every interface by default. Put a reverse proxy in front of it, or set
+  `OMNI_BIND_ADDR=0.0.0.0` to publish it as before.
+- **Standalone compose: the Ollama route asks for the dashboard login** (the same basic-auth as the
+  Traefik dashboard). Anything calling Ollama through Traefik must send those credentials.
+- **Releases only from version tags on `main`.** The release workflow refuses a branch, a non-version
+  tag, or a tag whose commit is not on `main`.
+- **Repeated failed sign-ins lock the account, not only the address.** Ten failures in fifteen minutes
+  for one account answer `429 { code: "account_throttled" }` until the window passes, wherever they come
+  from. This means someone who knows a username can lock its owner out for up to fifteen minutes at a
+  time; set `AUTH_ACCOUNT_FAIL_MAX` to tune it (`0` turns it off).
+- **Sign-in from another origin is refused.** `POST /auth/local`, `/auth/local/bootstrap` and
+  `/auth/magic/request` answer 403 when the browser announces an Origin the gateway does not serve. Add
+  a legitimate separate front-end origin to `CSRF_TRUSTED_ORIGINS`.
+- **`SESSION_SECRET` must be at least 32 characters.** A production-like deployment (production
+  `NODE_ENV`, real sign-in configured, a public hostname, or local accounts) refuses to start with a
+  shorter one, and with local accounts it also refuses a known placeholder (it already refused the
+  built-in default). Do not just replace it: stored secrets (settings, the AI key vault, authenticator
+  secrets, saved credentials) are keyed by it and would become unreadable. Instead:
+  1. set the new `AT_REST_SECRET` to the **current** `SESSION_SECRET` value — stored secrets keep opening;
+  2. unless they are already set, set `AUDIT_KEY` and `PROVENANCE_KEY` to that same value — earlier audit
+     seals and provenance keep verifying;
+  3. set `SESSION_SECRET` to a new value from `openssl rand -hex 32` and restart. Everyone signs in again.
+
+  To start unchanged while you arrange that, set `SESSION_SECRET_ALLOW_SHORT=true` (the startup check
+  keeps reporting it).
+- **Audit chains in which the key version went backwards no longer verify.** This only affects a
+  deployment that revoked the audit key and later restarted without `SECURITY_STATE_FILE`: the restart
+  returned it to the retired key, and `POST /security/audit/verify` now reports the chain broken at that
+  link ("key version went backwards"). That is accurate — those links were sealed under a revoked key —
+  and cannot happen again, because the key version is now restored from the chain head.
+- **Magic-link sign-in needs `MAGIC_LINK_ALLOWED`.** With `MAGIC_LINK_ENABLED=true` and no list, nobody
+  can sign in by e-mailed link (it used to admit any mailbox at the default role). Set
+  `MAGIC_LINK_ALLOWED` to your domains and addresses (`example.org,ada@partner.org`), or to `*` if open
+  sign-up is what you want. Guest invites are unaffected.
+- **SAML with `REDIS_URL` set but no working Redis.** SAML sign-in answers 503 instead of running with
+  no request binding. Fix the Redis connection (is `ioredis` installed?), or set `SAML_STRICT_REPLAY=1`
+  (bind with a per-replica cache: one replica, or sticky sessions) or `=0` (knowingly unbound).
+- **n8n keeps no run data for these workflows.** Re-imported workflows tell n8n to save nothing of an
+  execution, because it contains the signed-in user's token. To debug a run, switch saving on for
+  that workflow in the n8n editor and off again afterwards. A `401` from a workflow no longer says which
+  check failed; set `OMNI_BROKER_VERBOSE_REJECT=true` on n8n while setting a host up.
+- **CI installs one pinned pnpm on every branch** (it floated to the latest on `next` and feature
+  branches). A new pnpm is adopted by a pull request that changes the version in the workflows and the
+  Dockerfile together.
+- **Passkeys under `WEBAUTHN_REQUIRE_ATTESTATION`.** The policy now applies when a passkey is used. A
+  passkey enrolled before the policy was turned on, or without a verifiable attestation, stops working
+  for step-up and approvals and must be enrolled again.
+- **API tokens are not forwarded to the broker.** A request authenticated by an OmniProject API token no
+  longer carries that token to the broker as the caller's credential. A workflow that used it to call a
+  backend must use its own credential.
+- **Broker with no `BROKER_PSK`.** `POST /api/broker/command` now answers 401 outside dev mode when no
+  broker key is configured, as the typed routes already did.
+- **Stored collections for ids with special characters.** A user, programme or project id containing a
+  character outside `A–Z a–z 0–9 _ . @ -` (for example an Auth0 subject `auth0|…` or a plus-addressed
+  e-mail) or longer than 200 characters now gets its own file,
+  `<kind>-<sanitised id>~<first 16 hex of sha256(id)>.json`, under `artifacts/<type>/`. The old file
+  (`<kind>-<sanitised id>.json`) is no longer read for that id, because two different ids could share
+  it. To carry data over, rename the old file to the new name while the gateway is stopped; ids made
+  only of the characters above are unaffected.
+- **Kubernetes.** The HA overlay now gives n8n `BROKER_PSK`, `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and
+  `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`; without them its workflows refused every request. The Helm
+  chart renders `otel.headers` into the Secret instead of the ConfigMap; with `secret.existingSecret`,
+  put `OTEL_EXPORTER_OTLP_HEADERS` in that Secret. The GKE overlay sets `TRUST_PROXY=2`. Compose
+  profiles and the setup wizard move to n8n 1.123.111, matching the Kubernetes manifests.
+- **Multi-replica (`REDIS_URL`).** Each request for a session a replica has no recent answer about waits
+  for one read of the shared store (up to 500 ms) so that a logout elsewhere is honoured; replicas
+  re-check every `SESSION_REVOKE_RECHECK_SECONDS` (default 15).
 
 ### Added
 
@@ -37,7 +141,7 @@ changes need operator or client action:
   URL is refused before any backend call; the gateway's probes, a read and a write run end to end with
   sealed replies and the signed-in user's token reaching the backend; a captured request cannot be
   replayed, altered, re-signed or delivered late. It runs against the pinned image
-  (`n8nio/n8n:1.123.61`) and an n8n 2.x image (`2.49.9`, which needs a 1 GB memory limit to start).
+  (`n8nio/n8n:1.123.111`) and an n8n 2.x image (`2.49.9`, which needs a 1 GB memory limit to start).
   It covers the generated OpenProject workflow; the other generated workflows and the two
   hand-maintained ones are covered by structural tests. Building it surfaced the three workflow
   defects listed under Fixed.
@@ -53,8 +157,8 @@ changes need operator or client action:
   (GHSA-rfgr-cjwv-66j6, moderate — transitive dev/build tooling) and `minimatch` (low) with pnpm
   overrides (#1116); worked through the npm update backlog (#1114, #1115 and single bumps, including
   `openid-client` 6.9.1 and `vite` 8.3.7); refreshed the `node:26-bookworm-slim` base-image digest
-  and the n8n image in the Kubernetes manifests (now `1.123.107`; the compose files stay on
-  `1.123.61`, the version CI tests) (#1088, #1111).
+  and the n8n image, now `1.123.111` in the compose files, the setup wizard and the Kubernetes
+  manifests alike — the version CI tests (#1088, #1111, #1130).
 - **Helm chart 0.2.0.** `appVersion` now tracks this release (it had been left at `0.6.0`, which is
   the image tag the chart uses when `image.tag` is empty). The chart also sets `TRUST_PROXY` when its
   Ingress is enabled and documents `BROKER_PSK` in `values.yaml`.
@@ -91,6 +195,90 @@ changes need operator or client action:
   sets a stable `webhookId` per backend, and a test requires one on every shipped workflow.
 
 ### Security
+
+**December 2026 audit** ([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md)):
+
+- **A login-flow cookie could be replayed as a session (Critical).** The cookie set by
+  `/auth/oauth2/login`, `/auth/login` and step-up was sealed with the session key, and the session reader
+  accepted any object. An anonymous caller could copy it into `omni_session` and be treated as signed in.
+  Flow cookies now use their own purpose-bound keys and a session must name a principal.
+- **Local-user deployments could fall back to anonymous admin.** Deleting or deactivating every user, or
+  an unreadable roster, re-enabled demo sign-in. Leaving demo auth is now one-way.
+- **User administration** needs a fresh proof of presence, cannot remove the last admin, and revokes the
+  sessions of a user who is deactivated, deleted, moved between groups or given a new password.
+- **Approval redirect could defeat dual control.** One admin could redirect a pending stage to accounts
+  they controlled. A redirect now needs a step-up, cannot lower the stage's authority or approver count,
+  and cannot name the redirector or the proposer.
+- **Restore, rollback and environment switches bypassed the sign-off** that a direct settings change
+  needs. They now go through the same guard.
+- **Comments and attachments: a truncated room id read every room of its kind.** Room ids are validated
+  and matched exactly.
+- **A password alone could add a second factor to an account that already had one,** then step up with
+  it. Adding a factor now needs an existing factor or a single-use recovery code.
+- **Broker wire.** The caller's bearer token is no longer passed to a backend as record data (OmniStore
+  stored it in the row and returned it to every reader); a broker holding a key refuses callers that do
+  not use it, and ignores cleartext action and Authorization headers on a sealed request; the gateway
+  refuses a reply that is plaintext or does not open. Replies are sealed under a separate key, so a
+  captured request can no longer be played back as a reply.
+- **Attachments.** A storage key is bound to the room and user it was issued to. One malformed URL no
+  longer stops the attachments sidecar, which now also honours `ATTACHMENTS_MAX_BYTES`.
+- **Approvers can see what they are approving.** The approvals inbox names the settings a held change
+  weakens, who proposed it and when.
+- **Audit-chain key** is no longer derivable from the broker's shared key.
+- **Guest accounts** are refused at the MCP endpoint.
+- **Login throttle** treats an IPv6 /64 as one client.
+- Two more regular expressions that were quadratic on crafted input are gone.
+- **n8n gate replay window.** A request's nonce is remembered for as long as the request stays fresh, and
+  the gate refuses older requests once its bounded memory has had to drop entries. Re-import the
+  workflows to pick this up.
+- **Sign-in.** Failures are also limited per account; a failed guess is no longer recorded as the
+  account's last sign-in location; a cross-site form can no longer sign a browser into someone else's
+  account.
+- **Logout reaches every replica.** In a multi-replica deployment a session signed out on one replica
+  kept working on any replica that had already seen it until the cookie expired. Replicas now re-check
+  the shared revoke marker, retry a failed check, and hold the first request for the answer.
+- **Event streams end with their session** (logout, revoke, expiry, deprovisioning), and a client that
+  stops reading is disconnected instead of being buffered without limit (`SSE_MAX_BUFFER_BYTES`).
+- **Magic-link sign-in admits only listed mailboxes (AUTHN-7).** `MAGIC_LINK_ALLOWED` names the domains
+  and addresses that may sign in by e-mailed link. With no list nobody is admitted — turning the feature
+  on used to be open sign-up — and open sign-up now has to be asked for by name (`*`). The startup check
+  reports both.
+- **A short `SESSION_SECRET` is refused (SECRET-2).** It signs and seals every session, so anyone
+  holding one cookie could try to guess a short one offline. `AT_REST_SECRET` now keys stored secrets in
+  its place, which is what makes replacing a weak session secret possible without losing sealed data.
+- **A retired audit key cannot extend the audit chain (AUDITKEY-1).** The chain head records the key
+  version that sealed it and where each version took over. A restart or a sibling replica can no longer
+  go back to sealing under a revoked version, and verification refuses a link whose key version goes
+  backwards or that sits after its version was retired — so a leaked old key cannot forge new history.
+- **Passkey attestation policy** is enforced at use as well as at enrolment.
+- **Stored collections** for two different user or project ids could share one file when the ids differed
+  only in special characters; filenames are now unique per id.
+- **Collaboration.** A co-editing or whiteboard stream cannot be opened under a client id another
+  participant holds; comments are budgeted per account per hour (`COMMENTS_MAX_PER_USER_HOUR`).
+- **Broker.** The generic command route is behind the broker key guard; a reply larger than
+  `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused; an OmniProject API token is not forwarded as a backend
+  credential; the workflow verify probe's reply is read bounded.
+- **n8n workflows keep and reveal less (BRK-10).** Shipped workflows tell n8n to save nothing of an
+  execution (it held the opened request, the user's token included). n8n 1.x then deletes the execution;
+  n8n 2.x keeps a stub holding the request as it arrived, still sealed, until it prunes it. CI reads
+  n8n's database after the live run and fails if the token or the opened request is there.
+  A refusal says only that the request was refused, not which check it reached.
+  `OMNI_BROKER_MIN_KEY_VERSION` on n8n retires a broker-key version revoked in the gateway. `Seal reply`
+  seals whenever the host holds a key, even if the gate node has been renamed. **Re-import** to pick
+  these up.
+- **SAML replay protection (AUTHN-9)** no longer settles on "off" when a sign-in arrives while Redis is
+  still connecting, and a deployment that declares Redis but has none refuses SAML sign-in rather than
+  accepting responses bound to no request.
+- **Proxies.** Forwarded addresses that carry a port (Azure Application Gateway) are normalised before
+  rate limiting.
+- **Deployment.** Standalone compose isolates the Docker socket proxy on its own network and puts the
+  Ollama route behind a login; the slim profile binds to loopback; the Kubernetes egress block covers
+  the Azure WireServer address; OTLP headers move to the Secret.
+- **Build pipeline.** The release workflow runs only for version tags on `main`; the semgrep job
+  container is pinned by digest, throwaway `npm install`s name exact versions, and pnpm is one exact
+  version on every branch (CI-4) — all enforced by the workflow guard.
+
+**November 2026 audit** ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)):
 
 - **n8n workflows now authenticate the gateway (audit WEBHOOK-1, High) — action required.** Every
   generated and bundled n8n workflow begins with a `Gateway auth` gate: it opens the gateway's sealed

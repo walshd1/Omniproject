@@ -3,7 +3,8 @@ import { Router, type Request, type Response } from "express";
 import { contextFromReq, withBrokerErrors } from "../broker";
 import type { Whiteboard, WhiteboardMeta } from "../broker/types";
 import { getSession } from "./auth";
-import { requireRole, isDeprovisioned } from "../lib/rbac";
+import { requireRole } from "../lib/rbac";
+import { streamSessionGuard } from "../lib/stream-session";
 import { assertProjectScope, guardProjectScope } from "../lib/project-scope";
 import { authorizeStorageTarget } from "../lib/storage-target-authz";
 import { joinCollabRoom, relayToRoom, roomConnSub, collabConnectionCount, MAX_COLLAB_STREAMS_PER_SUB } from "../lib/collab-hub";
@@ -209,13 +210,12 @@ router.get("/whiteboards/rooms/:roomId/stream", requireRole("viewer"), async (re
     res.status(429).json({ error: "too many concurrent cursor streams for this account" });
     return;
   }
+  // Same rule as the co-edit stream: a client id live under another account cannot be taken over.
+  const cidOwner = roomConnSub(roomId, cid);
+  if (cidOwner && cidOwner !== sub) { res.status(409).json({ error: "that cid belongs to another participant" }); return; }
   const stream = openSse(res, { ok: true });
   const leave = joinCollabRoom({ roomId, cid, sub, send: stream.send });
-  keepAlive(stream, req, leave, 25_000, () => {
-    if (!isDeprovisioned(req)) return false;
-    stream.send("revoked", { reason: "deprovisioned" });
-    return true;
-  });
+  keepAlive(stream, req, leave, 25_000, streamSessionGuard(req, stream));
 });
 
 // POST /api/whiteboards/rooms/:roomId — broadcast this tab's cursor position to the room (viewer+).

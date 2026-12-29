@@ -749,6 +749,17 @@ History-retention vocabulary — the durable time-series layer that lets the sel
 
 Server entrypoint.
 
+### `artifacts/api-server/src/lib/account-throttle.ts`
+
+Per-ACCOUNT ceiling on failed credential checks (security audit AUTHN-4).
+
+| Function | What it does |
+| --- | --- |
+| `accountThrottled` | True when this account has reached the failure ceiling for `kind` and must wait. |
+| `noteAuthFailure` | Count one failed check against the account. |
+| `clearAuthFailures` | Forget the account's failures after a successful check. |
+| `sendAccountThrottled` | Send the refusal for a throttled account. |
+
 ### `artifacts/api-server/src/lib/accounting-policy.ts`
 
 ACCOUNTING POLICY — the org-set finance variables the ledger postings read: the chart-of-accounts code map plus the depreciation policy (declining-balance factor + default method).
@@ -1004,6 +1015,7 @@ SCOPED ENCRYPTED-JSON ARTIFACT STORE — the canonical home for user-authored ar
 | `parseScopedId` | Parse a self-describing id back to its target + parts, or null when malformed. |
 | `scopeFromParsed` | The encrypted-JSON scope for a parsed non-sidecar id. |
 | `artifactStoreEnabled` | Whether the encrypted-JSON artifact store is available (an OMNI_CONFIG_DIR is configured). |
+| `artifactCollectionExists` | Whether a collection's file EXISTS on disk — regardless of whether it can be decrypted or parsed. |
 | `requireArtifactStore` | Route guard for endpoints that need the encrypted-JSON store: when it isn't configured on this deployment, write the standard `501` and return false; otherwise return true. |
 | `listArtifacts` | Every item in a (type, scope) collection. |
 | `getArtifact` | One item by id within a scope, or null. |
@@ -1030,6 +1042,8 @@ Tamper-evident audit trail.
 
 | Function | What it does |
 | --- | --- |
+| `auditKeyBoundaries` | The key-version boundaries this process knows (see {@link KeyBoundaries}). |
+| `refreshAuditKeyBoundaries` | Refresh the boundaries from the fleet-shared head, so a replica that has not sealed lately verifies against what the whole fleet knows. |
 | `flushAuditLog` | Force a synchronous prune + seal-to-disk of the evidence log (backup export + tests + shutdown). |
 | `sealAuditEvent` | Seal an event into the chain: advances the head and returns the event with its seal. |
 | `sealAuditEventShared` | Seal an event into the FLEET-shared chain. |
@@ -1079,7 +1093,7 @@ RUNTIME auth-mode gate — the one auth predicate that depends on live STORE sta
 
 | Function | What it does |
 | --- | --- |
-| `isDemoAuth` | Runtime gate: is the live process in demo auth mode? Starts from the pure env decision (shared with the boot self-check `isDemoAuthFrom`) AND additionally turns demo OFF once ≥1 active local user exists — so creating the first in-app admin in the setup wizard immediately stops "no IdP = everyone admin", without needing an env change. |
+| `isDemoAuth` | Runtime gate: is the live process in demo auth mode? Starts from the pure env decision (shared with the boot self-check `isDemoAuthFrom`) AND additionally turns demo OFF once an in-app user has EVER been created — so creating the first admin in the setup wizard immediately stops "no IdP = everyone admin", without needing an env change. |
 
 ### `artifacts/api-server/src/lib/automation.ts`
 
@@ -1235,6 +1249,9 @@ Opt-in pre-shared-key (PSK) encryption for the broker hop — a *fallback below 
 | `pskEnabled` | True when an operator has opted into app-layer broker encryption. |
 | `sealPayload` | Encrypt + authenticate a string. |
 | `openPayload` | Decrypt + verify. |
+| `sealReply` | Seal a broker REPLY (broker → gateway). |
+| `openReply` | Open a broker REPLY. |
+| `isRequestDirectionToken` | True for a token sealed in the REQUEST direction (`p2.` or legacy `p1.`) — what a broker that has not been updated to the reply key still answers with. |
 
 ### `artifacts/api-server/src/lib/broker-transport.ts`
 
@@ -1414,6 +1431,7 @@ Comment threads — lightweight collaboration on a work item, stored in the EPHE
 
 | Function | What it does |
 | --- | --- |
+| `withinCommentBudget` | Count one comment against the author's hourly budget; false once the budget is spent. |
 | `parseMentions` | Extract @mentions from a body: `@token` where token is `[A-Za-z0-9._-]` (1–64 chars), at a word boundary. |
 | `addComment` | Add a comment to a room's thread. |
 | `listComments` | The room's thread, oldest first (stable — ties broken by id). |
@@ -1560,6 +1578,16 @@ Config snapshot / backup-restore.
 | `buildSnapshot` | Capture the current settings as a portable, versioned config snapshot. |
 | `applySnapshot` | Validate a snapshot and produce a settings patch to apply. |
 
+### `artifacts/api-server/src/lib/config-store-guard.ts`
+
+The config store's three "apply a stored snapshot to the live settings" operations — rollback to a version, activate an environment, promote one environment onto the active one — under the same invariant as PATCH /settings: if the snapshot would REDUCE the security posture relative to what is live, the operation is held for a signed sign-off and runs only once the chain approves.
+
+| Function | What it does |
+| --- | --- |
+| `guardedRollback` | Roll back to a version (or the active environment's last known-good one), or hold it for sign-off. |
+| `guardedActivate` | Activate an environment, or hold it for sign-off. |
+| `guardedPromote` | Promote one environment onto another. |
+
 ### `artifacts/api-server/src/lib/config-store.ts`
 
 Configuration environments + versioned rollback.
@@ -1571,6 +1599,9 @@ Configuration environments + versioned rollback.
 | `exportConfig` | Securely export the config: re-encrypt the decrypted state under a one-time ephemeral key, then ROTATE the internal key and re-seal the on-disk store under the new version. |
 | `storeView` | The store summary for the UI: active env, env names, versions (newest first), the last known-good id, and whether it's disk-persisted. |
 | `storeViewShared` | The store summary with FLEET-wide version history when Redis-backed (else identical to {@link storeView}). |
+| `versionSnapshot` | The stored snapshot of one version, or null. |
+| `environmentSnapshot` | The stored snapshot of one environment, or null (also null for an invalid/reserved name). |
+| `activeEnvironment` | The active environment's name. |
 | `captureVersion` | Capture the current settings as a new version of the active environment. |
 | `createEnvironment` | Create a named environment, seeded by cloning the active env's current config. |
 | `activateEnvironment` | Switch the active environment and apply its config to the live settings. |
@@ -1643,7 +1674,7 @@ Small shared key/hash primitives, so the same derivations aren't hand-rolled in 
 | `zeroizeKeyCaches` | ACTIVE zeroisation of every derived AES key held in memory — overwrites each key Buffer's bytes with zeros, then drops the references. |
 | `deriveKeyCached` | LEGACY derivation: sha256(secret) → 32-byte key, cached by secret. |
 | `deriveKeyFromBytes` | Like `deriveKey` but over raw key BYTES (e.g. a KMS-unwrapped / CONFIG_KEY_RAW key) rather than a string secret — same HKDF-SHA256 + fixed salt + domain-separating `info`. |
-| `masterSecret` | The env master-secret fallback ladder shared by the at-rest crypto modules (config, vault, rate-card): an optional leading env var, then `SESSION_SECRET`, then `BROKER_PSK`, then the caller's own dev default. |
+| `masterSecret` | The env master-secret fallback ladder shared by the at-rest crypto modules (config, vault, rate-card): an optional leading env var, then `AT_REST_SECRET`, then `SESSION_SECRET`, then `BROKER_PSK`, then the caller's own dev default. |
 | `decodeKey32` | Parse a base64 key that must be exactly 32 bytes (an AES-256 key), or null if it isn't. |
 | `fingerprint` | A short hex fingerprint of a value (SHA-256, truncated). |
 | `constantTimeEqual` | Constant-time string equality: length-checked first (a length mismatch is not secret-dependent, so short-circuiting on it leaks nothing), then `crypto.timingSafeEqual` over equal-length buffers so a MATCHING prefix can't be timed out of a comparison against a secret (tokens, HMACs, CSRF doubles-submit values, SCIM bearer). |
@@ -2573,6 +2604,7 @@ Key registry with admin-gated revocation.
 | --- | --- |
 | `currentVersion` | The current (active) version of a key. |
 | `isActive` | Is this version of a key still active (not revoked)? |
+| `advanceKeyVersion` | Advance a key to at least `version`, retiring every version below it. |
 | `derivedKey` | Derive the signing material for a key version (hex). |
 | `listKeys` | Every known key's status (for the admin view). |
 | `revokeKey` | Revoke a key's current version and roll forward to a fresh derived key. |
@@ -2657,6 +2689,16 @@ LOGGING SYNC — the opt-in egress of the gateway's own event log to an external
 | `sanitizeLoggingSync` | Validate + normalise the opt-in logging-sync egress config: an object with an optional safe-outbound `url`; turning it ON requires BOTH a url and an explicit warranty acknowledgement (egress is the one out-of-warranty relaxation). |
 | `resolveLoggingSync` | The resolved logging-sync config (org config def → env base → off). |
 | `isTimeTravelEnabled` | True when historical time-travel is available (operator opted into the log-sync egress). |
+
+### `artifacts/api-server/src/lib/magic-link-allowlist.ts`
+
+The magic-link sign-in allow-list (`MAGIC_LINK_ALLOWED`) — who may sign in by e-mailed link.
+
+| Function | What it does |
+| --- | --- |
+| `magicLinkRestricted` | Whether `MAGIC_LINK_ALLOWED` names who may sign in: at least one address or domain, and no `*`. |
+| `magicLinkOpen` | Whether `MAGIC_LINK_ALLOWED` contains `*` — open sign-up, chosen explicitly. |
+| `magicLinkAdmits` | May this mailbox sign in by magic link? `MAGIC_LINK_ALLOWED` is a comma-separated list of addresses (`ada@example.org`) and domains (`example.org` or `@example.org`, exact — a subdomain is a different domain). |
 
 ### `artifacts/api-server/src/lib/magic-link.ts`
 
@@ -2931,7 +2973,9 @@ Passkey (WebAuthn) signing foundation for approvals — the crypto that makes an
 | --- | --- |
 | `registerCredential` | Store a passkey public key for a user (validates the SPKI parses as an EC P-256 key first). |
 | `credentialsFor` | Every passkey registered for a user (empty if none / malformed). |
-| `getCredential` | One registered credential for `sub` by its id, or null when the user has no such passkey. |
+| `attestationRequired` | Must a passkey be a verifiable, trust-anchored (hardware-backed) one? Default: no. |
+| `credentialMeetsPolicy` | Is a stored credential acceptable under the attestation policy IN FORCE NOW? The policy used to be checked at enrolment only, so a key enrolled before `WEBAUTHN_REQUIRE_ATTESTATION` was turned on — or one that never presented a verifiable attestation — kept satisfying step-up and signing approvals on a deployment that says it accepts hardware-backed keys only (security audit AUTHN-10). |
+| `getCredential` | One registered credential for `sub` by its id that may be USED now, or null when the user has no such passkey or it does not meet the current attestation policy (it must be re-enrolled). |
 | `revokeCredentials` | Revoke ALL of a user's passkeys — the offboarding hook AND the admin/PMO "revoke a named individual" action: once revoked, their signatures no longer verify, so any responsibility acceptance keyed to them lapses (design §4.2). |
 | `revokeAllCredentials` | Revoke EVERYONE's passkeys — an admin/PMO emergency reset (e.g. suspected mass compromise). |
 | `issueChallenge` | Issue a fresh, one-time challenge for a specific approval `scope` (e.g. `${proposalId}:${stageId}`), binding the exact content being approved via `contentHash` so a signature can't be lifted onto another action. |
@@ -3130,6 +3174,7 @@ Gateway-side per-project authorization — the deployment-independent scope gate
 | `inScopeProjectIds` | The caller's in-scope project-id set (both raw and qualified id forms), resolved ONCE from the broker-visible project list + the programme registry — or `null` for all-scope (everything visible). |
 | `filterRowsByProjectScope` | Filter per-project settings rows to only those the caller's scope permits (all-scope ⇒ unchanged). |
 | `mergeRowsByProjectScope` | Scope-safe write-merge for a per-project settings collection. |
+| `ownerTokens` | The identity tokens a personal (project-less) task's assignee/collaborator is matched against: the session's `sub` and `email`, which the identity provider vouches for. |
 | `assertTaskScope` | Whether a caller may see/mutate a single task. |
 
 ### `artifacts/api-server/src/lib/project-template.ts`
@@ -3366,6 +3411,18 @@ Agentic REBALANCING — the AI proposes a short, ordered list of corrective acti
 | `parseSteps` | Defensively parse the model's reply into raw steps (before catalogue validation). |
 | `proposeRebalance` | Ask the model for a rebalancing plan and return only the steps that VALIDATE against the approved tool catalogue. |
 
+### `artifacts/api-server/src/lib/recovery-codes.ts`
+
+ACCOUNT RECOVERY CODES — the way back in for someone who has lost their only sign-in factor.
+
+| Function | What it does |
+| --- | --- |
+| `accountHasFactor` | Does this account already hold a confirmed second factor (a passkey or an authenticator app)? |
+| `issueRecoveryCodes` | Mint a fresh set of recovery codes for `sub`, REPLACING any earlier set. |
+| `recoveryCodesRemaining` | How many unused recovery codes the account has, across the passkey set and the authenticator-app set. |
+| `consumeRecoveryCode` | Consume one recovery code. |
+| `clearRecoveryCodes` | Drop the account's passkey recovery codes (offboarding / "revoke this person's passkeys"). |
+
 ### `artifacts/api-server/src/lib/recovery-mode.ts`
 
 RECOVERY MODE — the data-isolation half of the local-password break-glass.
@@ -3381,7 +3438,7 @@ Recurring-task engine — the PURE next-occurrence computer.
 
 | Function | What it does |
 | --- | --- |
-| `nextOccurrence` | The next occurrence date (YYYY-MM-DD) for `rule` after the reference date `afterISO`, or null when the rule is empty / one-off / unparseable. |
+| `nextOccurrence` | — |
 | `isRecurring` | Whether a rule produces recurrences (i.e. is understood by {@link nextOccurrence}). |
 
 ### `artifacts/api-server/src/lib/redis-bus.ts`
@@ -3613,6 +3670,7 @@ The projectId a realtime room is scoped to, or null when the room has no project
 | Function | What it does |
 | --- | --- |
 | `projectIdOfRoom` | The projectId a realtime room is scoped to, or null when the room has no project boundary. |
+| `isWellFormedRoomId` | Is this a well-formed room id? A room of a structured kind must have its full shape: `issue:<projectId>:<issueId>` · `project:<projectId>` · `doc:<id>` · `board:<id>` with no empty segment. |
 | `guardRoomScope` | Enforce the caller's project scope on a room whose id encodes a projectId (IDOR guard); a room with no project boundary (`user`/`org`/`sidecar` content) is allowed through. |
 
 ### `artifacts/api-server/src/lib/rules-dispatcher.ts`
@@ -3711,7 +3769,7 @@ How long a pending SP-initiated AuthnRequest id stays valid for InResponseTo mat
 | Function | What it does |
 | --- | --- |
 | `samlCacheProvider` | A `@node-saml/node-saml` CacheProvider backed by the shared-state seam so SAML request-id / replay state is enforced FLEET-WIDE (Redis when configured; per-replica otherwise — same posture as rate-limit / session-registry). |
-| `replayProtection` | Replay-protection options for the node-saml provider. |
+| `replayProtection` | The replay-protection options for the node-saml provider. |
 | `isSamlConfigured` | Is SAML SSO configured? (entry point + IdP cert + an ACS callback URL are all present.) |
 | `samlConfigStatusFrom` | Compute the SAML config status from an arbitrary env (pure — the testable core). |
 | `samlConfigStatus` | The SAML config status for the running process (diagnostics + the /auth/me surface). |
@@ -3916,6 +3974,8 @@ Authenticated encryption for the session cookie.
 | --- | --- |
 | `seal` | Encrypt + authenticate a string. |
 | `open` | Decrypt + verify. |
+| `sealFor` | Encrypt + authenticate `plaintext` for ONE named purpose. |
+| `openFor` | Open a value sealed with `sealFor(purpose, …)`. |
 
 ### `artifacts/api-server/src/lib/session-key.ts`
 
@@ -3943,6 +4003,7 @@ Concurrent-session cap.
 | `listUserSessions` | The caller's live (non-revoked) sessions, newest-activity first. |
 | `revokeSession` | Revoke ONE of a user's sessions by its public handle. |
 | `revokeOtherSessions` | Revoke every session EXCEPT the one identified by keepPublicId ("sign out all other devices"). |
+| `pendingRevokeCheck` | The fleet check now in flight for a session, if any — awaited by the request gate so a session this replica cannot yet vouch for is not served before the fleet has answered. |
 | `isSessionRevoked` | Whether a session (by sub+salt) has been revoked. |
 | `__resetSessionRegistry` | Test-only: clear the registry. |
 
@@ -3952,7 +4013,9 @@ The session-cookie signing secret's boot-time guard, factored out of app.ts so t
 
 | Function | What it does |
 | --- | --- |
+| `sessionSecretTooShort` | Is this secret under the length floor, with no override? A short secret can be guessed offline by anyone holding one session cookie, so it is refused rather than reported (security audit SECRET-2). |
 | `evaluateSessionSecret` | Evaluate the guard (pure). |
+| `isKnownPlaceholderSecret` | True for the publicly-known placeholder secrets that ship in the repo's example/compose files (docker-compose.dev.yml's `dev-only-insecure-session-secret-change-me`, the load-test rig's `loadtest-not-a-secret-change-me`, `.env.example`, …). |
 | `assertSessionSecretForLocalPrincipals` | Post-config-load re-check for NATIVE LOCAL ACCOUNTS. |
 | `resolveSessionSecret` | Boot hook: evaluate the guard and throw (refuse to boot) when it fails. |
 
@@ -3991,7 +4054,10 @@ CI / contract-test escape hatch.
 
 | Function | What it does |
 | --- | --- |
+| `relaxAutoApplies` | Whether the CI/contract-test escape hatch applies (never in a production-like or local-user deployment). |
+| `holdForRelaxSignOff` | Hold ANY operation that would reduce the security posture behind the same sign-off a relaxing settings change needs: the chain bound to `settings.relax`, or the solo confirm+sign when none is bound. |
 | `applySettingsGuarded` | Apply a settings patch under the invariant. |
+| `applyRestoredSettings` | Apply a RESTORED settings patch (from a backup or snapshot) under the invariant, key by key: everything that does not reduce the security posture applies now; the keys that do are held together behind one signed sign-off, exactly as if an admin had submitted them to PATCH /settings. |
 
 ### `artifacts/api-server/src/lib/settings-presets.ts`
 
@@ -4056,6 +4122,7 @@ Shared-state seam (roadmap §2) — an OPT-IN key/value store the per-replica re
 | Function | What it does |
 | --- | --- |
 | `sharedStateMode` | Whether shared state is per-replica ("in-process") or fleet-wide ("redis"). |
+| `sharedStateReady` | Resolves once the backing store is decided (Redis connected-or-given-up, or immediately when none is declared). |
 | `sharedRingPush` | Append `value` to the shared ring under `prefix`, keeping at most ~`max` entries. |
 | `sharedRingRead` | The shared ring's entries under `prefix`, oldest→newest, capped at `max`. |
 | `__resetSharedStateForTest` | Test-only: reset to a fresh in-process backend (drops any Redis binding + data). |
@@ -4134,6 +4201,8 @@ Step-up (re-authentication) for the highest-risk actions (security item D).
 | `reauthFresh` | Has this session PROVEN ITS IDENTITY recently enough to enrol a new second factor (passkey / TOTP)? |
 | `reauthMethodFor` | How a session that failed {@link reauthFresh} can satisfy it — tells the SPA which prompt to show. |
 | `enrolmentReauthDenial` | The denial body for a stale enrolment attempt, or null when the caller may proceed. |
+| `factorFresh` | Has this session recently proved possession of a factor the account ALREADY holds (an enrolled passkey, an authenticator code, or a recovery code)? Same window and impossible-travel rule as a step-up. |
+| `factorAdditionDenial` | The denial body for adding a factor to an account that ALREADY HAS one without proving an existing factor, or null when the caller may proceed. |
 | `requireStepUp` | Middleware: require a fresh step-up. |
 | `idpReauthEvidence` | Classify an IdP-asserted authentication time (epoch ms) against the step-up window. |
 | `stepUpEarned` | Does a provider round-trip earn step-up freshness, given what the IdP said about when the user authenticated? `fresh` always does and `stale` never does. |
@@ -4146,6 +4215,15 @@ SHARED per-target authorization for a storage-target artifact operation (whitebo
 | Function | What it does |
 | --- | --- |
 | `authorizeStorageTarget` | SHARED per-target authorization for a storage-target artifact operation (whiteboards, wiki pages, …). |
+
+### `artifacts/api-server/src/lib/stream-session.ts`
+
+Session lifetime for long-lived streams.
+
+| Function | What it does |
+| --- | --- |
+| `streamEndReason` | PURE (given the registries): should a stream opened under these sessions end? `real` is the signed-in session (its sign-out, revocation and lifetime are what count); `effective` is the identity the stream acts as, which differs only under dev impersonation and is what the directory is asked about. |
+| `streamSessionGuard` | The keep-alive tick for a session-bound SSE stream: when the session it was opened under has ended (sign-out, revocation, key retirement, absolute lifetime) or its principal was deprovisioned, emit a `revoked` frame and return true so `keepAlive` closes the stream and runs its cleanup once. |
 
 ### `artifacts/api-server/src/lib/stt.ts`
 
@@ -4289,6 +4367,8 @@ How many reverse-proxy hops in front of this process to trust `X-Forwarded-*` fr
 | `resolveTrustProxy` | Resolve `TRUST_PROXY` to Express's `trust proxy` value: `false` (default/off), an explicit positive hop count, or `1` for a bare truthy value — never Express's unbounded `true`. |
 | `firstForwardedValue` | The FIRST value in a comma-separated `X-Forwarded-*` header — trimmed, or undefined when absent/empty. |
 | `forwardedForChain` | All entries of a comma-separated `X-Forwarded-*` header, left-to-right, trimmed, empties dropped. |
+| `stripForwardedPort` | One `X-Forwarded-For` entry with any source PORT removed: `203.0.113.9:50123` → `203.0.113.9`, `[2001:db8::1]:443` → `2001:db8::1`. |
+| `normaliseForwardedFor` | Express middleware: rewrite `X-Forwarded-For` so every entry is a bare address. |
 
 ### `artifacts/api-server/src/lib/undo-buffer.ts`
 
@@ -4350,7 +4430,8 @@ LOCAL USER DIRECTORY — the in-app roster of native (non-IdP) users, so a deplo
 | `getUser` | One user by id, or null. |
 | `getActiveUserByUserName` | One ACTIVE user by login handle (case-insensitive), or null — the login lookup. |
 | `localUsersActive` | Whether ≥1 active local user exists — the signal that turns the runtime demo gate off. |
-| `anyUserExists` | Whether ANY user (active or not) exists — used by the first-run "claim first admin" bootstrap gate. |
+| `anyUserExists` | Whether ANY user (active or not) exists. |
+| `localAuthEstablished` | Has this deployment EVER had an in-app user? True from the moment the roster file is first written, and it stays true whatever happens to the roster afterwards — every user deactivated or deleted, or the file unreadable (a lost or rotated at-rest key, a truncated file). |
 | `createUser` | Create a user. |
 | `updateUser` | Update a user's profile / groups / active flag. |
 | `deleteUser` | Delete a user AND their credential. |
@@ -4491,7 +4572,6 @@ Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side.
 | --- | --- |
 | `webauthnRpId` | Passkey ENROLMENT — the WebAuthn registration ceremony, verified server-side. |
 | `webauthnOrigin` | — |
-| `attestationRequired` | Must enrolment present a verifiable, trust-anchored attestation (hardware-backed key)? Default: no. |
 | `beginRegistration` | The creation options for `navigator.credentials.create`, plus the one-time challenge stored for `sub`. |
 | `assertAttestationPolicy` | Enforce the attestation policy on an already ceremony-verified registration. |
 | `finishRegistration` | Verify a registration response against the challenge issued to `sub`, enforce the attestation policy, and store the credential. |
@@ -4673,11 +4753,14 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 
 | Function | What it does |
 | --- | --- |
-| `sealFlowCookie` | Flow cookies (OIDC / OAuth2 / SAML step-up) carry short-lived SECRETS — the PKCE code_verifier, the OIDC nonce, the CSRF `state`, and the bound `sub`. |
-| `openFlowCookie` | Open a sealed flow cookie back to its payload (null if absent/tampered/garbage), tolerating a legacy plaintext cookie during rollout. |
+| `sealFlowCookie` | — |
+| `openFlowCookie` | Open a flow cookie sealed for `purpose` back to its payload (null if absent, tampered, garbage, sealed for another purpose, or a session token). |
 | `resolveBaseUrl` | Pure decision for the gateway's own public base URL, used to construct every security- sensitive link (magic-link verification, OAuth2/OIDC redirect URIs). |
 | `baseUrl` | The gateway's own public base URL for THIS request — see `resolveBaseUrl` for the hardening. |
+| `setSession` | Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`, `kver`) when absent and advancing the rotation sequence. |
 | `slideSession` | Slide the idle timeout forward on activity: re-stamp `seen` (throttled) so an active user stays signed in, and tidy up an expired/garbage session cookie. |
+| `fleetRevocationGate` | In a declared fleet, hold a request until this replica knows whether its session was revoked elsewhere. |
+| `sessionEndedSince` | Has a session that was read EARLIER ended since — signed out, revoked, its key retired, or past its absolute lifetime? For long-lived streams, which must stop when their session does. |
 | `getSession` | Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. |
 | `getRealSession` | The REAL signed-in session, ignoring any impersonation — used to authorise starting/stopping an impersonation against the genuine actor. |
 | `startImpersonation` | Begin an ephemeral impersonation on the current session (overwrites any prior one). |
@@ -4907,10 +4990,6 @@ NATIVE HANDOFF routes (companion-app bridge, roadmap X.1 — see docs/NATIVE-HAN
 ### `artifacts/api-server/src/routes/notifications-stream.ts`
 
 The notify-plane dispatch decision, traced/capturable like the broker seam.
-
-| Function | What it does |
-| --- | --- |
-| `revokedIfDeprovisioned` | keepAlive onTick for the notify stream: if the streaming principal was deprovisioned mid-connection, emit a `revoked` frame and return true so the helper tears the stream down (and runs the addClient unsubscribe once); otherwise return false and the helper writes its keepalive ping. |
 
 ### `artifacts/api-server/src/routes/odata.ts`
 

@@ -106,11 +106,15 @@ function pruneSeen(now: number, maxAgeMs: number): void {
 
 /** Record a nonce as seen in the in-process cache; returns true when it was FRESH (first use).
  *  Synchronous — the prune/has/set critical section has no await, so it serialises concurrent
- *  callers within this process. */
-function recordNonceLocal(nonce: string, now: number, maxAgeMs: number): boolean {
+ *  callers within this process.
+ *
+ *  The entry is stamped with the later of arrival and the request's SIGNING time, so it is kept until the
+ *  request can no longer pass the freshness check (`ts + maxAge`). Stamping arrival alone forgot a
+ *  request signed by a clock running ahead while it was still fresh (security audit BRK-6). */
+function recordNonceLocal(nonce: string, now: number, maxAgeMs: number, ts: number = now): boolean {
   pruneSeen(now, maxAgeMs);
   if (seen.has(nonce)) return false;
-  seen.set(nonce, now);
+  seen.set(nonce, Math.max(now, ts));
   return true;
 }
 
@@ -146,7 +150,7 @@ export function verifyBrokerRequest(
   const now = opts.now ?? Date.now();
   const pre = verifySigAndFreshness(input, maxAgeMs, now);
   if (pre !== "ok") return pre;
-  return recordNonceLocal(input.nonce, now, maxAgeMs) ? "ok" : "replay";
+  return recordNonceLocal(input.nonce, now, maxAgeMs, input.ts) ? "ok" : "replay";
 }
 
 /**
@@ -168,10 +172,12 @@ export async function verifyBrokerRequestShared(
   if (sharedStateMode() === "redis") {
     // cas(key, null, …) = set-only-if-absent, atomic across replicas — first claim wins, a replay
     // finds the key present and is rejected. TTL matches the freshness window (self-pruning).
-    const won = await sharedKv.cas(NONCE_KEY(input.nonce), null, "1", { ttlMs: maxAgeMs });
+    // TTL = until the request can no longer be fresh: a full window past its signing time, which for a
+    // clock running ahead is up to twice the window past arrival.
+    const won = await sharedKv.cas(NONCE_KEY(input.nonce), null, "1", { ttlMs: Math.max(maxAgeMs, input.ts + maxAgeMs - now) });
     return won ? "ok" : "replay";
   }
-  return recordNonceLocal(input.nonce, now, maxAgeMs) ? "ok" : "replay";
+  return recordNonceLocal(input.nonce, now, maxAgeMs, input.ts) ? "ok" : "replay";
 }
 
 // ── Response (event-channel) signature ───────────────────────────────────────────

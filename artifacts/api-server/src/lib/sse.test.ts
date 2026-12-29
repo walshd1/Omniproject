@@ -98,3 +98,19 @@ test("keepAlive: an onTick self-close runs onClose (no leaked subscription) and 
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(f.writes.length, writesAfter, "no further pings after cleanup (interval cleared)");
 });
+
+test("F3: a stream whose client is not reading is destroyed instead of buffering without limit", () => {
+  const f = fakeRes();
+  let destroyed = 0;
+  const res = f.res as unknown as { writableLength: number; destroy: () => void };
+  res.writableLength = 0;
+  res.destroy = () => { destroyed += 1; };
+  const s = openSse(f.res);
+  s.send("collab", { msg: "a" });
+  assert.equal(f.writes.length, 2, "ready + one event while the client keeps up");
+  res.writableLength = 2 * 1_048_576; // two megabytes queued and unread
+  s.send("collab", { msg: "b" });
+  s.comment("ping");
+  assert.equal(f.writes.length, 2, "nothing more is queued for a consumer this far behind");
+  assert.equal(destroyed, 2, "the connection is dropped (its close handler does the cleanup)");
+});

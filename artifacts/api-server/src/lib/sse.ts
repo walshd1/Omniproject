@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { envInt } from "./env-config";
 
 /**
  * Server-Sent Events framing — ONE place that gets the SSE wire format right, shared by every SSE
@@ -15,6 +16,9 @@ const SSE_HEADERS = {
   "X-Accel-Buffering": "no", // don't let nginx buffer the stream
 } as const;
 
+/** How much unsent data one stream may hold before it is dropped as a consumer that is not reading. */
+const maxBufferedBytes = (): number => envInt("SSE_MAX_BUFFER_BYTES", 1_048_576, { min: 16_384 });
+
 export interface SseStream {
   /** Emit a named event with a JSON payload. */
   send: (event: string, data: unknown) => void;
@@ -28,7 +32,13 @@ export interface SseStream {
  *  (every write is guarded, so a write after the client vanished is a no-op, not a throw). */
 export function openSse(res: Response, ready: unknown = {}): SseStream {
   res.writeHead(200, SSE_HEADERS);
+  // Backpressure (security audit F3). `res.write` never refuses: when the client is not reading, Node
+  // queues the bytes in memory without limit, so one participant holding open streams it never read made
+  // the gateway buffer every relayed message for each of them. A stream that has fallen this far behind
+  // is destroyed instead; its "close" runs the caller's cleanup, and a live client simply reconnects.
+  const limit = maxBufferedBytes();
   const write = (chunk: string): void => {
+    if (res.writableLength > limit) { res.destroy(); return; }
     try { res.write(chunk); } catch { /* connection gone; the caller's close handler does cleanup */ }
   };
   write(`event: ready\ndata: ${JSON.stringify(ready)}\n\n`);

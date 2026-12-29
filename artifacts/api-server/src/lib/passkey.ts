@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { sharedKv } from "./shared-state";
 import { safeParseJson } from "./safe-json";
+import { envFlag } from "./env";
 
 /**
  * Passkey (WebAuthn) signing foundation for approvals — the crypto that makes an approval **unforgeable
@@ -96,9 +97,25 @@ export async function credentialsFor(sub: string): Promise<PasskeyCredential[]> 
     !!c && typeof c === "object" && typeof (c as PasskeyCredential).credentialId === "string" && typeof (c as PasskeyCredential).publicKeySpki === "string");
 }
 
-/** One registered credential for `sub` by its id, or null when the user has no such passkey. */
+/** Must a passkey be a verifiable, trust-anchored (hardware-backed) one? Default: no. */
+export const attestationRequired = (): boolean => envFlag("WEBAUTHN_REQUIRE_ATTESTATION");
+
+/**
+ * Is a stored credential acceptable under the attestation policy IN FORCE NOW? The policy used to be
+ * checked at enrolment only, so a key enrolled before `WEBAUTHN_REQUIRE_ATTESTATION` was turned on — or
+ * one that never presented a verifiable attestation — kept satisfying step-up and signing approvals on a
+ * deployment that says it accepts hardware-backed keys only (security audit AUTHN-10).
+ */
+export function credentialMeetsPolicy(c: PasskeyCredential): boolean {
+  return !attestationRequired() || c.attested === true;
+}
+
+/** One registered credential for `sub` by its id that may be USED now, or null when the user has no such
+ *  passkey or it does not meet the current attestation policy (it must be re-enrolled). Every assertion
+ *  path looks its key up here, so the policy holds at use as well as at enrolment. */
 export async function getCredential(sub: string, credentialId: string): Promise<PasskeyCredential | null> {
-  return (await credentialsFor(sub)).find((c) => c.credentialId === credentialId) ?? null;
+  const cred = (await credentialsFor(sub)).find((c) => c.credentialId === credentialId) ?? null;
+  return cred && credentialMeetsPolicy(cred) ? cred : null;
 }
 
 /** Revoke ALL of a user's passkeys — the offboarding hook AND the admin/PMO "revoke a named individual"

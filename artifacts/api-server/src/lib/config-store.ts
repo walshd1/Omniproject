@@ -199,6 +199,23 @@ export async function storeViewShared(): Promise<StoreView> {
   return { ...local, versions: await sharedVersionHistory() };
 }
 
+/** The stored snapshot of one version, or null. Read-only — callers must not mutate it. */
+export function versionSnapshot(id: string): { env: string; snapshot: ConfigSnapshot } | null {
+  const v = ensure().versions.find((x) => x.id === id);
+  return v ? { env: v.env, snapshot: v.snapshot } : null;
+}
+
+/** The stored snapshot of one environment, or null (also null for an invalid/reserved name). */
+export function environmentSnapshot(name: string): ConfigSnapshot | null {
+  if (!name || !/^[a-z0-9][a-z0-9_-]*$/i.test(name) || isForbiddenKey(name)) return null;
+  return ensure().environments[name] ?? null;
+}
+
+/** The active environment's name. */
+export function activeEnvironment(): string {
+  return ensure().activeEnv;
+}
+
 /** Capture the current settings as a new version of the active environment. */
 export function captureVersion(label?: string): ConfigVersion {
   const s = ensure();

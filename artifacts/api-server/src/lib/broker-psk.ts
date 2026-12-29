@@ -41,7 +41,14 @@ import { deriveKey, deriveKeyCached } from "./crypto-keys";
 
 const PREFIX = "p2."; // current version — HKDF domain-separated key
 const LEGACY_PREFIX = "p1."; // openable-only: bare SHA-256(secret) key
-const PSK_INFO = "broker-psk/v2"; // HKDF domain-separation label for the broker seam
+const PSK_INFO = "broker-psk/v2"; // HKDF domain-separation label for the broker seam (gateway → broker)
+// REPLY DIRECTION (broker → gateway) — its own key and its own token prefix. With one key for both
+// directions a captured sealed REQUEST, played back as the reply, opened on the gateway: the gateway then
+// handed the request envelope — the original caller's bearer token included — back as backend data
+// (security audit BRK-3). A reply is now sealed under a separately derived key, so nothing the gateway
+// ever SENT can be opened as something it RECEIVED, by construction rather than by inspecting its shape.
+const REPLY_PREFIX = "r2.";
+const REPLY_INFO = "broker-psk/v2/reply";
 
 /** The raw shared key from the environment, or undefined when PSK is off. */
 function rawPsk(): string | undefined {
@@ -81,6 +88,31 @@ export function openPayload(token: string): string | null {
   if (token.startsWith(PREFIX)) return aesGcmOpen(token.slice(PREFIX.length), key());
   if (token.startsWith(LEGACY_PREFIX)) return aesGcmOpen(token.slice(LEGACY_PREFIX.length), legacyKey());
   return null;
+}
+
+/** The reply-direction key (HKDF, `broker-psk/v2/reply`). */
+function replyKey(): Buffer {
+  const secret = rawPsk();
+  if (!secret) throw new Error("BROKER_PSK is not set");
+  return deriveKey(secret, REPLY_INFO);
+}
+
+/** Seal a broker REPLY (broker → gateway). Returns an `r2.` token under the reply-direction key. */
+export function sealReply(plaintext: string): string {
+  return REPLY_PREFIX + aesGcmSeal(plaintext, replyKey());
+}
+
+/** Open a broker REPLY. Only an `r2.` token under the reply-direction key opens; a request-direction
+ *  (`p2.`/`p1.`) token never does. Null on anything else, a tamper, or a wrong key — never throws. */
+export function openReply(token: string): string | null {
+  if (typeof token !== "string" || !token.startsWith(REPLY_PREFIX)) return null;
+  return aesGcmOpen(token.slice(REPLY_PREFIX.length), replyKey());
+}
+
+/** True for a token sealed in the REQUEST direction (`p2.` or legacy `p1.`) — what a broker that has not
+ *  been updated to the reply key still answers with. */
+export function isRequestDirectionToken(token: string): boolean {
+  return typeof token === "string" && (token.startsWith(PREFIX) || token.startsWith(LEGACY_PREFIX));
 }
 
 /** The marker header set on an encrypted request so a broker can route/detect it

@@ -33,9 +33,36 @@ export function projectIdOfRoom(roomId: string): string | null {
   return null;
 }
 
+/** The room kinds whose ids carry structure the scope check and the stores rely on. */
+const STRUCTURED_KINDS = new Set(["issue", "project", "doc", "board"]);
+
+/**
+ * Is this a well-formed room id? A room of a structured kind must have its full shape:
+ *   `issue:<projectId>:<issueId>` · `project:<projectId>` · `doc:<id>` · `board:<id>`
+ * with no empty segment. Any other id is a free-form room (no project boundary) and only needs to not
+ * collide with those kinds.
+ *
+ * Why it matters: the comment and attachment stores key rows as `<roomId>:<rowId>` and list a room by
+ * prefix. A truncated id — `issue`, `doc`, `issue:<projectId>` — is a PREFIX of every real room of that
+ * kind, and `issue`/`doc` carry no project, so they passed the scope check and returned every project's
+ * threads and download tickets to any signed-in caller (security audit F1). Refusing the malformed id
+ * here closes that for every surface that shares this guard; the stores also filter by the stored room.
+ */
+export function isWellFormedRoomId(roomId: string): boolean {
+  if (!roomId || roomId !== roomId.trim()) return false;
+  const segments = roomId.split(":");
+  const kind = segments[0]!;
+  if (!STRUCTURED_KINDS.has(kind)) return !segments.some((s) => s === "");
+  if (segments.some((s) => s === "")) return false;
+  if (kind === "issue") return segments.length === 3;
+  return segments.length === 2; // project:<projectId> · doc:<id> · board:<id>
+}
+
 /** Enforce the caller's project scope on a room whose id encodes a projectId (IDOR guard); a room with no
- *  project boundary (`user`/`org`/`sidecar` content) is allowed through. */
+ *  project boundary (`user`/`org`/`sidecar` content) is allowed through. A malformed room id is refused
+ *  (400) before any scope decision — see {@link isWellFormedRoomId}. */
 export async function guardRoomScope(req: Request, res: Response, roomId: string): Promise<boolean> {
+  if (!isWellFormedRoomId(roomId)) { res.status(400).json({ error: "malformed room id" }); return false; }
   const projectId = projectIdOfRoom(roomId);
   return projectId ? guardProjectScope(req, res, projectId) : true;
 }

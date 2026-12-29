@@ -4,6 +4,7 @@
  * signed httpOnly session cookie, and (in demo mode, no IdP) issues a local admin
  * session. `getSession(req)` here is the single source of the caller's identity.
  */
+import { accountThrottled, noteAuthFailure, clearAuthFailures, sendAccountThrottled } from "../lib/account-throttle";
 import { randomBytes } from "node:crypto";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import {
@@ -18,7 +19,7 @@ import {
   type Impersonation,
 } from "../lib/oidc";
 import { roleForReq, hasStrongAuth } from "../lib/rbac";
-import { isSamlConfigured, samlConfigStatus, samlLoginUrl, validateSamlResponse, samlMetadata } from "../lib/saml";
+import { isSamlConfigured, samlConfigStatus, samlLoginUrl, validateSamlResponse, samlMetadata, SamlReplayUnavailableError } from "../lib/saml";
 import {
   isOAuth2Configured,
   oauth2Config,
@@ -28,27 +29,28 @@ import {
   mapUserInfo,
   newOAuth2Flow,
 } from "../lib/oauth2";
-import { magicLinkEnabled, isValidEmail, mintMagicToken, verifyMagicToken, consumeMagicToken, sendMagicLink, guestPortalEnabled } from "../lib/magic-link";
+import { magicLinkEnabled, isValidEmail, mintMagicToken, verifyMagicToken, consumeMagicToken, sendMagicLink, guestPortalEnabled, magicLinkAdmits } from "../lib/magic-link";
 import { isDevMode } from "../lib/dev-mode";
 import { isDemoAuthFrom, localPasswordsAllowed } from "../lib/auth-config";
 import { isDemoAuth } from "../lib/auth-runtime";
-import { getActiveUserByUserName, createUser, anyUserExists, userDirectoryEnabled, localAdminRequiresPasskey } from "../lib/user-directory";
-import { credentialsFor, getCredential, issueChallenge, consumeChallenge, verifyWebAuthnAssertion, AssertionError } from "../lib/passkey";
+import { getActiveUserByUserName, createUser, localAuthEstablished, userDirectoryEnabled, localAdminRequiresPasskey } from "../lib/user-directory";
+import { credentialsFor, credentialMeetsPolicy, getCredential, issueChallenge, consumeChallenge, verifyWebAuthnAssertion, AssertionError } from "../lib/passkey";
 import { verifyPassword, setPassword, credentialsEnabled, assertPasswordPolicy } from "../lib/user-credentials";
 import { generateTotpSecret, otpauthUrl, generateRecoveryCodes, verifyTotpStep } from "../lib/totp";
 import { totpStoreEnabled, totpStatus, getTotp, beginEnrolment, confirmEnrolment, recordStep, consumeRecovery, disableTotp, type TotpRecord } from "../lib/totp-store";
 import { getRoleMap, setRoleMap } from "../lib/rbac";
 import { effectiveSession } from "../lib/impersonation";
-import { seal, open } from "../lib/session-crypto";
+import { seal, open, sealFor, openFor } from "../lib/session-crypto";
 import { isSessionExpired, timeoutPolicy, sessionCookieMaxAgeMs } from "../lib/session-timeout";
 import { currentVersion, isActive, userSessionsRevokedAt, revokeUserSessions } from "../lib/key-registry";
-import { registerSession, issueSequence, checkSequence, noteSession, listUserSessions, revokeSession, revokeOtherSessions, isSessionRevoked, sessionPublicId } from "../lib/session-registry";
+import { registerSession, issueSequence, checkSequence, noteSession, listUserSessions, revokeSession, revokeOtherSessions, isSessionRevoked, pendingRevokeCheck, sessionPublicId } from "../lib/session-registry";
 import { requireTls } from "../lib/deployment-profile";
 import { isProductionLike } from "../lib/dev-mode-guard";
 import { ensureCsrfCookie, setCsrfCookie, newCsrfToken } from "../lib/csrf";
 import { checkLogin } from "../lib/impossible-travel";
 import { recordAudit, recordRequestAudit } from "../lib/audit";
-import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial, idpReauthEvidence, stepUpEarned, sessionAuthAt } from "../lib/step-up";
+import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial, factorAdditionDenial, idpReauthEvidence, stepUpEarned, sessionAuthAt } from "../lib/step-up";
+import { accountHasFactor, consumeRecoveryCode, issueRecoveryCodes, recoveryCodesRemaining } from "../lib/recovery-codes";
 import { envFlag } from "../lib/env";
 
 const router = Router();
@@ -114,18 +116,27 @@ function cookieBase() {
 // Flow cookies (OIDC / OAuth2 / SAML step-up) carry short-lived SECRETS — the PKCE code_verifier, the OIDC
 // nonce, the CSRF `state`, and the bound `sub`. They are cookie-parser `signed` (tamper-proof), but the payload
 // must ALSO be SEALED (AES-256-GCM) so those secrets are never stored in CLEAR TEXT in the browser (CWE-312).
-// This mirrors the session cookie: seal on write, open on read, with a plaintext fallback so a flow begun just
-// before this rolled out still completes within its 10-minute TTL.
-export function sealFlowCookie(payload: unknown): string {
-  return seal(JSON.stringify(payload));
+//
+// Each flow cookie is sealed under ITS OWN key (`sealFor(purpose)`), never the session key. cookie-parser's
+// signature does not bind the cookie name, so before this a flow cookie the server had just signed could be
+// sent back as `omni_session` and was read as a session (audit AUTHN-1: anonymous → signed in). With a
+// separate key per purpose it cannot be opened as a session, nor one flow as another. There is no plaintext
+// fallback: a value that is not sealed for this exact purpose is "no flow".
+// The purpose is only a key-derivation label. The non-OIDC (generic OAuth 2.0) flow is labelled
+// "nonoidc-flow": a label naming the protocol made static analysis read the sealed cookie as a stored secret.
+export type FlowPurpose = "oidc-flow" | "nonoidc-flow" | "stepup-flow";
+export function sealFlowCookie(purpose: FlowPurpose, payload: unknown): string {
+  return sealFor(purpose, JSON.stringify(payload));
 }
-/** Open a sealed flow cookie back to its payload (null if absent/tampered/garbage), tolerating a legacy
- *  plaintext cookie during rollout. The parse is trusted: cookie-parser HMAC-verifies the value before we
- *  see it, and `open()` AES-decrypts a sealed payload. */
-export function openFlowCookie<T>(raw: unknown): T | null {
-  if (typeof raw !== "string" || !raw) return null;
-  const json = open(raw) ?? raw; // sealed → plaintext; a legacy plaintext cookie (pre-seal, within TTL) passes through
-  try { return JSON.parse(json) as T; } catch { return null; }
+/** Open a flow cookie sealed for `purpose` back to its payload (null if absent, tampered, garbage, sealed
+ *  for another purpose, or a session token). */
+export function openFlowCookie<T>(purpose: FlowPurpose, raw: unknown): T | null {
+  const json = openFor(purpose, raw);
+  if (json === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as T) : null;
+  } catch { return null; }
 }
 
 /** Thrown by `resolveBaseUrl` when a production-like deployment has no `PUBLIC_URL` — building
@@ -195,13 +206,26 @@ export function baseUrl(req: Request): string {
   });
 }
 
+/** True for a value that can be a session: a plain object carrying a non-empty string `sub`. */
+function isSessionShaped(v: unknown): v is Session {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const sub = (v as { sub?: unknown }).sub;
+  return typeof sub === "string" && sub.length > 0;
+}
+
 function readSession(req: Request): Session | null {
   const raw = req.signedCookies?.[SESSION_COOKIE];
   if (!raw) return null;
   try {
     // Prefer the sealed (encrypted) payload; fall back to legacy plaintext JSON
     // so existing sessions survive the upgrade (they re-seal on the next write).
-    const session = JSON.parse(open(raw) ?? raw) as Session;
+    const parsed: unknown = JSON.parse(open(raw) ?? raw);
+    // A session is an object that NAMES A PRINCIPAL. Anything else the server ever signed into a cookie
+    // (a login-flow cookie, a step-up binding) is not a session, whatever cookie name it arrives under —
+    // those are sealed under their own keys and no longer open here at all, and this refuses the shape
+    // independently (audit AUTHN-1). Every login path sets `sub`; nothing below is meaningful without it.
+    if (!isSessionShaped(parsed)) return null;
+    const session = parsed;
     // Idle / absolute timeout: an expired session reads as "no session" everywhere,
     // so every protected route rejects it (limits unattended-session risk).
     if (isSessionExpired(session, Date.now())) return null;
@@ -240,7 +264,10 @@ function readSession(req: Request): Session | null {
   }
 }
 
-function setSession(res: Response, session: Session): void {
+/** Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`,
+ *  `kver`) when absent and advancing the rotation sequence. Pass a session WITHOUT those fields to mint a new
+ *  one (routes/users does, after revoking a user's older sessions). */
+export function setSession(res: Response, session: Session): void {
   const now = Date.now();
   // Stamp issue + activity times (preserve the original issue time so the absolute
   // cap can't be reset by activity). Signed (cookie-parser) AND sealed (AES-256-GCM).
@@ -304,6 +331,47 @@ export function slideSession(req: Request, res: Response, next: NextFunction): v
   next();
 }
 
+/** How long a request waits for the fleet's answer about its session before going ahead without one. */
+const FLEET_REVOKE_WAIT_MS = 500;
+
+/**
+ * In a declared fleet, hold a request until this replica knows whether its session was revoked elsewhere.
+ *
+ * Reading a session is synchronous and answers from this replica's memory; the shared revoke marker is
+ * fetched in the background. Left at that, the request that TRIGGERS the fetch is served before the answer
+ * arrives — one free request per replica for a signed-out cookie. This gate waits for that fetch (bounded
+ * by FLEET_REVOKE_WAIT_MS, so a slow store costs latency, never an outage); every later read of the
+ * session in the same request then sees the revoke. A no-op without REDIS_URL, without a session, and
+ * whenever this replica already has a recent answer (security audit AUTHN-8).
+ */
+export function fleetRevocationGate(req: Request, _res: Response, next: NextFunction): void {
+  const session = readSession(req); // kicks the fleet check when this replica has no recent answer
+  const pending = session?.salt ? pendingRevokeCheck(session.salt) : undefined;
+  if (!pending) { next(); return; }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, FLEET_REVOKE_WAIT_MS); timer.unref?.(); });
+  void Promise.race([pending, timeout]).finally(() => { if (timer) clearTimeout(timer); next(); });
+}
+
+/**
+ * Has a session that was read EARLIER ended since — signed out, revoked, its key retired, or past its
+ * absolute lifetime? For long-lived streams, which must stop when their session does.
+ *
+ * This is deliberately not `readSession`: no cookie is being presented. A stream holds the cookie it was
+ * opened with, and the browser's copy has rotated since; putting the old copy back through the reader
+ * looked like a replayed, superseded cookie and revoked every session the user had (security audit
+ * AUTHN-6). So nothing here registers, sequence-checks or records the session, and the idle timeout is
+ * skipped — the snapshot's last-seen time says nothing about whether the user is still active.
+ */
+export function sessionEndedSince(session: Session, now: number = Date.now()): boolean {
+  const { seen: _seen, ...withoutIdle } = session;
+  if (isSessionExpired(withoutIdle as Session, now)) return true;
+  if (!isActive("session", session.kver ?? 1)) return true;
+  if (session.sub && session.iat && session.iat < userSessionsRevokedAt(session.sub)) return true;
+  if (session.sub && session.salt && isSessionRevoked(session.sub, session.salt, now)) return true;
+  return false;
+}
+
 // Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. Applies
 // any active (dev-only, non-expired) impersonation, so the whole app — incl. RBAC —
 // sees the impersonated identity. The raw session is available via getRealSession.
@@ -365,7 +433,7 @@ router.get("/auth/me", (req, res) => {
   // disabled it (downgrade prevention). `needsFirstAdmin` is the fresh-deployment bootstrap signal (no user yet
   // + no IdP) that surfaces the "claim first admin" form.
   const localSignInEnabled = userDirectoryEnabled() && credentialsEnabled() && localPasswordsAllowed();
-  const needsFirstAdmin = localSignInEnabled && !anyUserExists() && isDemoAuthFrom(process.env);
+  const needsFirstAdmin = localSignInEnabled && !localAuthEstablished() && isDemoAuthFrom(process.env);
   res.json({ authenticated: false, mode: isOidcConfigured ? "oidc" : "demo", user: null, role: "viewer", samlConfigured: isSamlConfigured(), samlStatus: samlConfigStatus(), oauth2Configured: isOAuth2Configured, magicLinkEnabled: magicLinkEnabled(), localSignInEnabled, needsFirstAdmin });
 });
 
@@ -422,7 +490,7 @@ router.get("/auth/login", async (req, res) => {
     const redirectUri = `${baseUrl(req)}/api/auth/callback`;
 
     // The flow cookie carries the provider id so the callback verifies against the SAME provider.
-    res.cookie(FLOW_COOKIE, sealFlowCookie({ state, verifier, nonce, returnTo, provider: provider.id }), {
+    res.cookie(FLOW_COOKIE, sealFlowCookie("oidc-flow", { state, verifier, nonce, returnTo, provider: provider.id }), {
       ...cookieBase(),
       httpOnly: true, secure: requireTls(), // explicit (cookieBase sets them too) so static analysis sees them
       maxAge: FLOW_COOKIE_TTL_MS,
@@ -449,7 +517,7 @@ router.get("/auth/callback", async (req, res) => {
     returnTo: string;
     stepup?: boolean;
     provider?: string;
-  }>(req.signedCookies?.[FLOW_COOKIE]);
+  }>("oidc-flow", req.signedCookies?.[FLOW_COOKIE]);
   res.clearCookie(FLOW_COOKIE, cookieBase());
 
   if (!flow) {
@@ -541,6 +609,7 @@ router.get("/auth/saml/login", async (req, res) => {
     res.redirect(url);
   } catch (err) {
     req.log.error({ err }, "SAML login initiation failed");
+    if (err instanceof SamlReplayUnavailableError) { res.status(503).send("SAML SSO is unavailable: its replay protection is not configured correctly. Ask your administrator to check the gateway log."); return; }
     res.status(502).send("SAML SSO is temporarily unavailable.");
   }
 });
@@ -583,6 +652,8 @@ router.post("/auth/saml/callback", async (req, res) => {
     }, claims.authnInstant);
     res.redirect(safeLocalPath(stepUp && samePrincipal ? stepUp.returnTo : (typeof body.RelayState === "string" ? body.RelayState : "/")));
   } catch (err) {
+    // Refused before the assertion was looked at: the deployment cannot bind a response to a request.
+    if (err instanceof SamlReplayUnavailableError) { req.log.error({ err }, "SAML sign-in refused"); res.status(503).send("SAML SSO is unavailable: its replay protection is not configured correctly. Ask your administrator to check the gateway log."); return; }
     req.log.warn({ err }, "SAML assertion validation failed");
     res.status(401).send("SAML authentication failed (invalid assertion).");
   }
@@ -603,7 +674,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
   if (!oauth2Config) { res.status(404).send("OAuth2 sign-in is not configured."); return; }
   const returnTo = safeLocalPath(req.query["returnTo"]);
   const { state, verifier } = newOAuth2Flow();
-  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie({ state, verifier, returnTo }), {
+  res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("nonoidc-flow", { state, verifier, returnTo }), {
     ...cookieBase(),
     httpOnly: true, secure: requireTls(), // explicit (cookieBase sets them too) so static analysis sees them
     maxAge: FLOW_COOKIE_TTL_MS,
@@ -618,7 +689,7 @@ router.get("/auth/oauth2/login", async (req, res) => {
 router.get("/auth/oauth2/callback", async (req, res) => {
   if (!oauth2Config) { res.redirect("/"); return; }
 
-  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>(req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
+  const flow = openFlowCookie<{ state: string; verifier: string; returnTo: string; stepup?: boolean; sub?: string }>("nonoidc-flow", req.signedCookies?.[OAUTH2_FLOW_COOKIE]);
   res.clearCookie(OAUTH2_FLOW_COOKIE, cookieBase());
   if (!flow) { res.status(400).send("Login session expired. Please try again."); return; }
 
@@ -682,6 +753,13 @@ router.post("/auth/magic/request", async (req, res) => {
   if (!magicLinkEnabled()) { res.status(404).json({ error: "Magic-link sign-in is not enabled." }); return; }
   const email = typeof (req.body as { email?: unknown })?.email === "string" ? (req.body as { email: string }).email.trim() : "";
   if (!isValidEmail(email)) { res.status(400).json({ error: "Enter a valid email address." }); return; }
+  // A mailbox outside MAGIC_LINK_ALLOWED gets the same answer and no email, so the reply says nothing
+  // about who is on the list.
+  if (!magicLinkAdmits(email)) {
+    recordRequestAudit(req, { category: "request", action: "auth.magic.request", write: true, result: "error", status: 403, meta: { reason: "not-allowed" } });
+    res.json({ ok: true });
+    return;
+  }
   const returnTo = safeLocalPath((req.body as { returnTo?: unknown })?.returnTo);
   const token = mintMagicToken(email, Date.now());
   const link = `${baseUrl(req)}/api/auth/magic/verify?token=${encodeURIComponent(token)}&returnTo=${encodeURIComponent(returnTo)}`;
@@ -699,6 +777,8 @@ router.get("/auth/magic/verify", async (req, res) => {
   // magic link needs passwordless sign-in to be enabled (which is off whenever real SSO is configured).
   const allowed = verdict.purpose === "guest" ? guestPortalEnabled() : magicLinkEnabled();
   if (!allowed) { res.status(404).send("This sign-in link is not enabled."); return; }
+  // Checked again here: a link minted before the list was tightened must not outlive it.
+  if (verdict.purpose !== "guest" && !magicLinkAdmits(verdict.email)) { res.status(403).send("This mailbox is not permitted to sign in."); return; }
   if (!(await consumeMagicToken(verdict.jti, verdict.exp))) { res.status(400).send("This sign-in link has already been used."); return; }
   const travel = await travelCheck(verdict.email, verdict.email, req.ip);
   // A guest invite mints a CONFINED session: the `guest` marker drops the principal to the guest role +
@@ -730,6 +810,8 @@ router.post("/auth/local", async (req, res) => {
   if (!userName || !password) { res.status(400).json({ error: "Enter your username and password." }); return; }
   // Downgrade prevention: local passwords are unavailable once stronger SSO is configured (unless recovery).
   if (!userDirectoryEnabled() || !credentialsEnabled() || !localPasswordsAllowed()) { res.status(404).json({ error: "In-app sign-in is not available on this deployment." }); return; }
+  // Per-account ceiling, keyed by the name as typed so a username that does not exist behaves the same.
+  if (await accountThrottled("password", userName)) { sendAccountThrottled(res); return; }
   const user = getActiveUserByUserName(userName);
   // Verify UNCONDITIONALLY — even when the user is missing — so response timing can't enumerate accounts.
   // verifyPassword runs a dummy scrypt for an absent credential (user-credentials.ts), which is the whole
@@ -739,12 +821,17 @@ router.post("/auth/local", async (req, res) => {
   // and "wrong password".
   const passwordOk = verifyPassword(user?.id ?? "", password);
   const ok = !!user && passwordOk;
-  const travel = user ? await travelCheck(user.id, user.email || user.id, req.ip) : {};
   if (!ok || !user) {
+    await noteAuthFailure("password", userName);
     recordRequestAudit(req, { category: "request", action: "auth.local.login", write: true, result: "error", status: 401, meta: { userName } });
     res.status(401).json({ error: "That username or password is incorrect." });
     return;
   }
+  await clearAuthFailures("password", userName);
+  // Only a SUCCESSFUL sign-in is a location for the travel check. Run before the password was known to be
+  // right, a failed guess recorded the guesser's location as the account's last sign-in, so the owner's
+  // next real sign-in looked like impossible travel (security audit AUTHN-12).
+  const travel = await travelCheck(user.id, user.email || user.id, req.ip);
   establishSession(res, {
     sub: user.id, name: user.displayName || user.userName, email: user.email || undefined,
     roles: user.groups, accessToken: "local", amr: ["pwd"], local: true, ...travel,
@@ -757,11 +844,13 @@ router.post("/auth/local", async (req, res) => {
 // FIRST-ADMIN bootstrap — the ONLY unauthenticated user-creation path, and only on a genuinely fresh,
 // IdP-less deployment: no user exists yet AND no real IdP is configured (so the mode would otherwise be
 // demo = everyone-admin). It mints the first admin, ensures their group maps to `admin`, and signs them in —
-// which, by creating the first active user, flips the runtime OUT of demo mode. Closed forever after: once any
-// user exists, this 404s and further accounts go through the admin-gated /api/users route.
+// which, by creating the first user, flips the runtime OUT of demo mode. Closed forever after: once the roster
+// has been written, this 409s and further accounts go through the admin-gated /api/users route.
 router.post("/auth/local/bootstrap", async (req, res) => {
   if (!userDirectoryEnabled() || !credentialsEnabled() || !localPasswordsAllowed()) { res.status(404).json({ error: "In-app users are not available on this deployment." }); return; }
-  if (anyUserExists()) { res.status(409).json({ error: "This deployment already has users; ask an admin to add you." }); return; }
+  // Closed from the first user onwards, for good — including when the roster has since been emptied or can no
+  // longer be read. Reopening it then would let any anonymous visitor claim the admin account (audit AUTHN-3).
+  if (localAuthEstablished()) { res.status(409).json({ error: "This deployment already has users; ask an admin to add you." }); return; }
   if (!isDemoAuthFrom(process.env)) { res.status(409).json({ error: "An identity provider is configured; sign in through it instead." }); return; }
   const body = (req.body ?? {}) as { userName?: unknown; password?: unknown; displayName?: unknown; email?: unknown };
   const userName = typeof body.userName === "string" ? body.userName.trim() : "";
@@ -791,17 +880,20 @@ router.post("/auth/local/bootstrap", async (req, res) => {
 // enrolment gate (lib/step-up reauthFresh). It deliberately does NOT stamp `stepUpAt` or add a strong `amr`:
 // a password alone must never unlock a step-up-gated action or the admin/PMO strong-auth requirement.
 // Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path.
-router.post("/auth/local/reauth", (req, res) => {
+router.post("/auth/local/reauth", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   if (s.local !== true || !userDirectoryEnabled() || !credentialsEnabled()) {
     res.status(404).json({ error: "Password re-authentication is only available to in-app accounts." }); return;
   }
   const password = typeof (req.body as { password?: unknown } | undefined)?.password === "string" ? (req.body as { password: string }).password : "";
+  if (await accountThrottled("password", s.sub)) { sendAccountThrottled(res); return; }
   if (!password || !verifyPassword(s.sub, password)) {
+    await noteAuthFailure("password", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "That password is incorrect." }); return;
   }
+  await clearAuthFailures("password", s.sub);
   setSession(res, { ...s, reauthAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "success" });
   res.json({ ok: true, windowMs: stepUpWindowMs() });
@@ -821,8 +913,11 @@ const stepUpScope = (sub: string): string => `auth-stepup:${sub}`;
 router.post("/auth/passkey/step-up/challenge", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
-  const creds = await credentialsFor(s.sub);
-  if (!creds.length) { res.status(409).json({ error: "No passkey is enrolled for this account. Enrol one first.", needsEnrolment: true }); return; }
+  const enrolled = await credentialsFor(s.sub);
+  if (!enrolled.length) { res.status(409).json({ error: "No passkey is enrolled for this account. Enrol one first.", needsEnrolment: true }); return; }
+  // Only keys that meet the attestation policy in force NOW are offered (AUTHN-10).
+  const creds = enrolled.filter(credentialMeetsPolicy);
+  if (!creds.length) { res.status(409).json({ error: "This deployment now only accepts attested, hardware-backed passkeys. Enrol one that qualifies.", needsEnrolment: true }); return; }
   const challenge = await issueChallenge(stepUpScope(s.sub), s.sub);
   res.json({ challenge, rpId: webauthnRpId(), credentialIds: creds.map((c) => c.credentialId) });
 });
@@ -851,7 +946,7 @@ router.post("/auth/passkey/step-up", async (req, res) => {
   }
   // Strengthen the session: add the hardware-key AMR (default member of STRONG_AMR) + stamp step-up freshness.
   const amr = Array.from(new Set([...(s.amr ?? []), "hwk"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.passkey.stepup", write: true, result: "success" });
   res.json({ ok: true, strongAuth: true });
 });
@@ -894,11 +989,11 @@ function stepUpMethodFor(session: Session): StepUpMethod {
 
 interface StepUpFlow { sub: string; returnTo: string }
 function setStepUpFlow(res: Response, flow: StepUpFlow): void {
-  res.cookie(STEPUP_COOKIE, sealFlowCookie(flow), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+  res.cookie(STEPUP_COOKIE, sealFlowCookie("stepup-flow", flow), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
 }
 /** The step-up flow binding, when present + well-formed. */
 function readStepUpFlow(req: Request): StepUpFlow | null {
-  const d = openFlowCookie<StepUpFlow>(req.signedCookies?.[STEPUP_COOKIE]);
+  const d = openFlowCookie<StepUpFlow>("stepup-flow", req.signedCookies?.[STEPUP_COOKIE]);
   return d && typeof d.sub === "string" && typeof d.returnTo === "string" ? d : null;
 }
 
@@ -960,7 +1055,7 @@ router.get("/auth/step-up", async (req, res) => {
       res.redirect(url);
     } catch (err) {
       req.log.error({ err }, "SAML step-up initiation failed");
-      res.status(502).send("Re-authentication is temporarily unavailable.");
+      res.status(err instanceof SamlReplayUnavailableError ? 503 : 502).send("Re-authentication is temporarily unavailable.");
     }
     return;
   }
@@ -968,7 +1063,7 @@ router.get("/auth/step-up", async (req, res) => {
   // OAuth2: prompt=login re-challenge; the callback stamps step-up only when the SAME sub returns.
   if (method === "oauth2" && oauth2Config) {
     const { state, verifier } = newOAuth2Flow();
-    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie({ state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+    res.cookie(OAUTH2_FLOW_COOKIE, sealFlowCookie("nonoidc-flow", { state, verifier, returnTo, stepup: true, sub: session.sub }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
     const redirectUri = `${baseUrl(req)}/api/auth/oauth2/callback`;
     res.redirect(await buildAuthUrl({ config: oauth2Config, redirectUri, state, codeVerifier: verifier, reauth: true }));
     return;
@@ -992,7 +1087,7 @@ router.get("/auth/step-up", async (req, res) => {
     const verifier = randomToken(48);
     const nonce = randomToken();
     const redirectUri = `${baseUrl(req)}/api/auth/callback`;
-    res.cookie(FLOW_COOKIE, sealFlowCookie({ state, verifier, nonce, returnTo, stepup: true, provider: provider.id }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
+    res.cookie(FLOW_COOKIE, sealFlowCookie("oidc-flow", { state, verifier, nonce, returnTo, stepup: true, provider: provider.id }), { ...cookieBase(), httpOnly: true, secure: requireTls(), maxAge: FLOW_COOKIE_TTL_MS }); // flags explicit (cookieBase sets them too) so static analysis sees them on this secret-bearing cookie
     res.redirect(await buildOidcAuthUrl({ config, provider, redirectUri, state, nonce, verifier, prompt: "login" }));
   } catch (err) {
     req.log.error({ err }, "step-up initiation failed");
@@ -1033,7 +1128,7 @@ router.get("/auth/totp/status", (req, res) => {
 
 // POST /auth/totp/enrol — start enrolment: mint a secret, return it + the otpauth:// URI for the QR code.
 // The enrolment isn't active until /auth/totp/confirm proves a code, so a half-finished enrol can't lock a user out.
-router.post("/auth/totp/enrol", (req, res) => {
+router.post("/auth/totp/enrol", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   if (!totpStoreEnabled()) { res.status(503).json({ error: "Two-factor is not configured on this instance (set OMNI_CONFIG_DIR or TOTP_FILE)." }); return; }
@@ -1045,6 +1140,12 @@ router.post("/auth/totp/enrol", (req, res) => {
     recordRequestAudit(req, { category: "request", action: "auth.totp.enrol", write: true, result: "error", status: 403 });
     res.status(403).json(denial); return;
   }
+  // The account already has a factor (a passkey): a fresh password is not enough to add another (AUTHN-2).
+  const factorDenial = factorAdditionDenial(s, await accountHasFactor(s.sub), Date.now());
+  if (factorDenial) {
+    recordRequestAudit(req, { category: "request", action: "auth.totp.enrol", write: true, result: "error", status: 403 });
+    res.status(403).json(factorDenial); return;
+  }
   const secret = generateTotpSecret();
   beginEnrolment(s.sub, secret, Date.now());
   const account = s.email || s.sub;
@@ -1054,11 +1155,17 @@ router.post("/auth/totp/enrol", (req, res) => {
 
 // POST /auth/totp/confirm — finish enrolment: verify a code against the pending secret, then activate 2FA,
 // hand back the one-time recovery codes (shown once), and step the session up.
-router.post("/auth/totp/confirm", (req, res) => {
+router.post("/auth/totp/confirm", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec || rec.confirmed) { res.status(409).json({ error: "No pending 2FA enrolment. Start with /auth/totp/enrol." }); return; }
+  // A pending enrolment can outlive the proof it was started under (or predate a passkey): re-check here.
+  const factorDenial = factorAdditionDenial(s, await accountHasFactor(s.sub), Date.now());
+  if (factorDenial) {
+    recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "error", status: 403 });
+    res.status(403).json(factorDenial); return;
+  }
   const step = verifyTotpStep(rec.secret, strField((req.body as { code?: unknown })?.code), Math.floor(Date.now() / 1000));
   if (step === null) {
     recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "error", status: 400 });
@@ -1067,36 +1174,89 @@ router.post("/auth/totp/confirm", (req, res) => {
   const recoveryCodes = generateRecoveryCodes();
   confirmEnrolment(s.sub, recoveryCodes, step, Date.now());
   const amr = Array.from(new Set([...(s.amr ?? []), "otp"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "success" });
   res.json({ ok: true, recoveryCodes });
 });
 
 // POST /auth/totp/step-up — prove a code (or a recovery code) to strengthen the session. Replay-protected:
 // a TOTP code's step must exceed the last consumed one, so it can't be re-used inside its ~90s window.
-router.post("/auth/totp/step-up", (req, res) => {
+router.post("/auth/totp/step-up", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec?.confirmed) { res.status(409).json({ error: "No authenticator is enrolled for this account.", needsEnrolment: true }); return; }
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
   if (!passesTotpChallenge(s.sub, rec, (req.body ?? {}) as { code?: unknown; recoveryCode?: unknown }, Math.floor(Date.now() / 1000))) {
+    await noteAuthFailure("factor", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.totp.stepup", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "That code is incorrect, expired, or already used." }); return;
   }
   const amr = Array.from(new Set([...(s.amr ?? []), "otp"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  await clearAuthFailures("factor", s.sub);
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.totp.stepup", write: true, result: "success" });
   res.json({ ok: true });
 });
 
+// ── Account recovery codes ───────────────────────────────────────────────────────────────────────────────
+// The way back in for someone who has lost their only factor. The first factor's enrolment returns a set of
+// single-use codes once (authenticator: /auth/totp/confirm; passkey: POST /approvals/passkey). Presenting
+// one here counts as proving a factor the account holds — enough to enrol a replacement, and nothing more:
+// it stamps `factorAt` (+ the enrolment re-check anchor), NOT `stepUpAt`, and adds no strong `amr`, so a
+// recovery code never unlocks a step-up-gated action or the admin strong-auth gate by itself.
+
+// GET /auth/recovery/status — how many unused codes remain, and whether the account has a factor at all.
+router.get("/auth/recovery/status", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  res.json({ hasFactor: await accountHasFactor(s.sub), remaining: await recoveryCodesRemaining(s.sub) });
+});
+
+// POST /auth/recovery/verify — spend one recovery code to prove a factor. Rate-limited (loginLimiter).
+router.post("/auth/recovery/verify", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  const code = strField((req.body as { recoveryCode?: unknown } | undefined)?.recoveryCode);
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
+  if (!(await consumeRecoveryCode(s.sub, code))) {
+    await noteAuthFailure("factor", s.sub);
+    recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "error", status: 401 });
+    res.status(401).json({ error: "That recovery code is not valid, or has already been used." }); return;
+  }
+  await clearAuthFailures("factor", s.sub);
+  setSession(res, { ...s, factorAt: Date.now(), reauthAt: Date.now() });
+  recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "success" });
+  res.json({ ok: true, remaining: await recoveryCodesRemaining(s.sub) });
+});
+
+// POST /auth/recovery/regenerate — replace the passkey recovery set with a fresh one, shown once. Needs a
+// fresh factor proof (so a password holder cannot mint themselves a way in).
+router.post("/auth/recovery/regenerate", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  const hasFactor = await accountHasFactor(s.sub);
+  if (!hasFactor) { res.status(409).json({ error: "Add a passkey or an authenticator app first; recovery codes come with it." }); return; }
+  const denial = factorAdditionDenial(s, hasFactor, Date.now());
+  if (denial) {
+    recordRequestAudit(req, { category: "request", action: "auth.recovery.regenerate", write: true, result: "error", status: 403 });
+    res.status(403).json(denial); return;
+  }
+  const recoveryCodes = await issueRecoveryCodes(s.sub);
+  recordRequestAudit(req, { category: "request", action: "auth.recovery.regenerate", write: true, result: "success" });
+  res.json({ ok: true, recoveryCodes });
+});
+
 // POST /auth/totp/disable — turn 2FA off. Requires proving a current code (or recovery code) so a hijacked
 // live session can't silently strip the second factor.
-router.post("/auth/totp/disable", (req, res) => {
+router.post("/auth/totp/disable", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec?.confirmed) { res.status(409).json({ error: "Two-factor isn't enabled for this account." }); return; }
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
   if (!passesTotpChallenge(s.sub, rec, (req.body ?? {}) as { code?: unknown; recoveryCode?: unknown }, Math.floor(Date.now() / 1000))) {
+    await noteAuthFailure("factor", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.totp.disable", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "Confirm a current authenticator code to disable two-factor." }); return;
   }

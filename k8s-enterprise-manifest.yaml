@@ -257,7 +257,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: n8n
-          image: n8nio/n8n:1.123.111   # pinned to the blueprint-verified 1.x line, matching every compose profile (2.x passes the n8n-live gateway-auth check in CI (2.49.9) but is otherwise unexercised and needs >= 1g memory)
+          image: n8nio/n8n:1.123.112   # pinned to the blueprint-verified 1.x line, matching every compose profile (2.x passes the n8n-live gateway-auth check in CI (2.49.9) but is otherwise unexercised and needs >= 1g memory)
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -474,6 +474,7 @@ spec:
             cidr: 0.0.0.0/0
             except:
               - 169.254.0.0/16     # IPv4 link-local: AWS/GCP/Azure metadata (…169.254 / ECS …170.2)
+              - 168.63.129.16/32   # Azure WireServer (instance metadata/extension channel; not link-local)
         - ipBlock:
             cidr: "::/0"
             except:

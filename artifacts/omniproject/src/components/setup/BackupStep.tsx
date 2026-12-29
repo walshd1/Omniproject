@@ -198,7 +198,9 @@ export function BackupStep({
       const result = await restoreFullBackup(backup);
       refreshAndSettings();
       const parts = [result.settingsRestored ? "settings" : null, (result.defStore?.written?.length ?? 0) ? `${result.defStore!.written!.length} def collection(s)` : null].filter(Boolean);
-      toast({ title: "Backup restored", description: `Restored ${parts.join(" + ") || "nothing new"}.` });
+      // Security-reducing settings in the backup are never applied by a restore; they wait for a sign-off.
+      const held = result.pending?.relaxes?.length ? ` Held for sign-off (open Approvals): ${result.pending.relaxes.join(", ")}.` : "";
+      toast({ title: held ? "Backup restored — some settings need sign-off" : "Backup restored", description: `Restored ${parts.join(" + ") || "nothing new"}.${held}` });
       if (result.warnings?.length) console.warn("Full-restore warnings:", result.warnings);
     } catch (e) {
       if (e instanceof Error && e.message === "step_up_required") stepUpHint();

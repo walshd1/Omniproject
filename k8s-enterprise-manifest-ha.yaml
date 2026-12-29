@@ -63,6 +63,12 @@ data:
   QUEUE_HEALTH_CHECK_ACTIVE: "true"
   N8N_PORT: "5678"
   GENERIC_TIMEZONE: "UTC"
+  # Gateway authentication (artifacts/n8n-blueprints/README.md). This overlay REPLACES the base n8n
+  # Deployment, so the settings the base gives it must be repeated here, on the main AND the workers
+  # (in queue mode the workers run the Code node that opens and verifies the gateway's requests).
+  # Without them every workflow answers 401 and nothing is authenticated.
+  NODE_FUNCTION_ALLOW_BUILTIN: "crypto"
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
 
 ---
 # ── n8n MAIN — Deployment (webhook-facing; enqueues, does not execute) ────────
@@ -106,7 +112,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: n8n
-          image: n8nio/n8n:1.123.111   # pinned to the blueprint-verified 1.x line, matching base + every compose profile
+          image: n8nio/n8n:1.123.112   # pinned to the blueprint-verified 1.x line, matching base + every compose profile
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -123,6 +129,12 @@ spec:
           env:
             - name: WEBHOOK_URL
               value: "https://n8n.your-domain.com/"  # REPLACE
+            # The key shared with the gateway — the same Secret the base manifest uses.
+            - name: BROKER_PSK
+              valueFrom:
+                secretKeyRef:
+                  name: omniproject-secrets
+                  key: BROKER_PSK
           startupProbe:
             httpGet:
               path: /healthz
@@ -192,7 +204,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: n8n-worker
-          image: n8nio/n8n:1.123.111
+          image: n8nio/n8n:1.123.112
           # The worker entrypoint — pulls from the Bull/Redis queue and runs executions.
           args: ["worker"]
           securityContext:
@@ -207,6 +219,13 @@ spec:
                 name: n8n-ha-config
             - secretRef:
                 name: n8n-ha-secrets
+          env:
+            # The key shared with the gateway — the same Secret the base manifest uses.
+            - name: BROKER_PSK
+              valueFrom:
+                secretKeyRef:
+                  name: omniproject-secrets
+                  key: BROKER_PSK
           livenessProbe:
             httpGet:
               path: /healthz

@@ -8,7 +8,10 @@ import {
   promoteEnvironment,
   markKnownGood,
   rollback,
+  isHeld,
+  heldDescription,
   type StoreView,
+  type HeldForSignOff,
 } from "../../lib/setup";
 import { Step, useRefreshAndSettings } from "./shared";
 import { envNameError } from "../../lib/validation";
@@ -34,9 +37,12 @@ export function EnvironmentsStep({ isAdmin }: { isAdmin: boolean }) {
     if (isAdmin) loadEnvironments();
   }, [isAdmin]);
 
-  const envAction = async (label: string, fn: () => Promise<StoreView>): Promise<boolean> => {
+  const envAction = async (label: string, fn: () => Promise<StoreView | HeldForSignOff>): Promise<boolean> => {
     try {
-      setStore(await fn());
+      const result = await fn();
+      // Held: nothing changed yet — the stored config would weaken security, so it waits for a sign-off.
+      if (isHeld(result)) { toast({ title: "Waiting for sign-off", description: heldDescription(result) }); return false; }
+      setStore(result);
       refreshAndSettings();
       toast({ title: label });
       return true;
@@ -49,6 +55,7 @@ export function EnvironmentsStep({ isAdmin }: { isAdmin: boolean }) {
   const doRollback = async (body: { versionId?: string; toKnownGood?: boolean }) => {
     try {
       const r = await rollback(body);
+      if (isHeld(r)) { toast({ title: "Rollback waiting for sign-off", description: heldDescription(r) }); return; }
       setStore(r.store);
       refreshAndSettings();
       toast({ title: "Rolled back", description: `Restored config version ${r.appliedVersion}.` });

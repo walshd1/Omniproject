@@ -52,3 +52,16 @@ test("deleteComment removes a comment and returns it; deleting a missing one ret
   assert.equal(await deleteComment("issue:p1:i1", "does-not-exist"), null);
   assert.deepEqual(await listComments("issue:p1:i1"), []);
 });
+
+test("F7: one account's comments are budgeted per hour across all rooms", async () => {
+  const { withinCommentBudget } = await import("./comments");
+  process.env["COMMENTS_MAX_PER_USER_HOUR"] = "3";
+  try {
+    const t = Date.UTC(2026, 0, 1, 10, 5);
+    assert.deepEqual([await withinCommentBudget("spammer", t), await withinCommentBudget("spammer", t), await withinCommentBudget("spammer", t), await withinCommentBudget("spammer", t)], [true, true, true, false]);
+    assert.equal(await withinCommentBudget("someone-else", t), true, "budgets are per account");
+    assert.equal(await withinCommentBudget("spammer", t + 60 * 60 * 1000), true, "and reset with the clock hour");
+    process.env["COMMENTS_MAX_PER_USER_HOUR"] = "0";
+    assert.equal(await withinCommentBudget("spammer", t), true, "0 disables the budget");
+  } finally { delete process.env["COMMENTS_MAX_PER_USER_HOUR"]; }
+});

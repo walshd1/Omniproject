@@ -50,6 +50,6 @@ export async function downloadPortableBackup(): Promise<void> {
 }
 
 /** Restore a portable backup with the OLD key; returns the NEW key the instance rotated to (to save). */
-export async function restorePortableBackup(bundle: unknown, key: string): Promise<{ restored: boolean; newKey: string; warnings: string[] }> {
+export async function restorePortableBackup(bundle: unknown, key: string): Promise<{ restored: boolean; newKey: string; warnings: string[]; /** Security-reducing settings held for a sign-off instead of applied. */ pending?: { proposalId: string; relaxes: string[] } }> {
   return sendJson("/api/setup/portable-restore", { bundle, key }, "POST", "Restore failed.");
 }

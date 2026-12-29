@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * org's ONE active deployment type (admin-gated) with a change function. The active type persists via the
  * sealed config store, so enable it.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "deployment-types-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

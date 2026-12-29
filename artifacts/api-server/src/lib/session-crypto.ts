@@ -56,3 +56,26 @@ export function open(token: string): string | null {
 }
 
 export const SEALED_PREFIX = PREFIX;
+
+// ── Purpose-separated sealing ────────────────────────────────────────────────────────────────────
+// `seal`/`open` above are the SESSION key. Anything else the server seals and hands to a browser
+// (login flow cookies, step-up bindings) must NOT be openable as a session: cookie-parser's signature
+// does not cover the cookie NAME, so a value the server signed for one cookie can be presented under
+// another. Each purpose therefore gets its own HKDF-derived key and its own prefix — a flow cookie
+// renamed to `omni_session` is not a sealed session, not valid JSON, and is refused (audit AUTHN-1).
+const PURPOSE_PREFIX = "p1.";
+const PURPOSE_RE = /^[a-z][a-z0-9-]{1,40}$/;
+function purposeKey(purpose: string): Buffer {
+  if (!PURPOSE_RE.test(purpose)) throw new Error("invalid sealing purpose");
+  return deriveKey(secret(), `omniproject/sealed/${purpose}`);
+}
+/** Encrypt + authenticate `plaintext` for ONE named purpose. Only `openFor` with the same purpose opens it. */
+export function sealFor(purpose: string, plaintext: string): string {
+  return PURPOSE_PREFIX + aesGcmSeal(plaintext, purposeKey(purpose));
+}
+/** Open a value sealed with `sealFor(purpose, …)`. Null for anything else — a session token, another
+ *  purpose's token, plaintext, or a tampered value. Never throws on input. */
+export function openFor(purpose: string, token: unknown): string | null {
+  if (typeof token !== "string" || !token.startsWith(PURPOSE_PREFIX)) return null;
+  return aesGcmOpen(token.slice(PURPOSE_PREFIX.length), purposeKey(purpose));
+}

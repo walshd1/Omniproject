@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * governed capabilities whose effective state isn't "off", or that a custom-role grant lifts for the caller.
  * The gate is still ENFORCED at each route; this endpoint is presentation only.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "me-capabilities-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

@@ -76,15 +76,22 @@ export function deriveKeyFromBytes(keyMaterial: crypto.BinaryLike, info: string)
 
 /**
  * The env master-secret fallback ladder shared by the at-rest crypto modules (config, vault,
- * rate-card): an optional leading env var, then `SESSION_SECRET`, then `BROKER_PSK`, then the
- * caller's own dev default. Each caller passes its own `dev` default and optional `lead` env, so the
- * EFFECTIVE resolution order is unchanged for every site — this only removes the copy-paste.
+ * rate-card): an optional leading env var, then `AT_REST_SECRET`, then `SESSION_SECRET`, then
+ * `BROKER_PSK`, then the caller's own dev default. Each caller passes its own `dev` default and
+ * optional `lead` env.
+ *
+ * `AT_REST_SECRET` exists so the session secret can be REPLACED: every store here used to be keyed by
+ * `SESSION_SECRET` with no alternative, so changing a weak session secret made all sealed data
+ * unreadable and nobody could afford to do it (security audit SECRET-2). Set `AT_REST_SECRET` to the
+ * old `SESSION_SECRET` value, then change `SESSION_SECRET`: the stores keep opening. Unset, the
+ * resolution order is exactly what it was.
  * NOTE: `key-registry` deliberately keeps its own, differently-ordered ladder (PROVENANCE_KEY first)
  * because reordering it would change live signing material; it does NOT use this helper.
  */
 export function masterSecret(opts: { lead?: string; dev: string }): string {
   return (
     (opts.lead ? process.env[opts.lead]?.trim() : undefined) ||
+    process.env["AT_REST_SECRET"]?.trim() ||
     process.env["SESSION_SECRET"]?.trim() ||
     process.env["BROKER_PSK"]?.trim() ||
     opts.dev

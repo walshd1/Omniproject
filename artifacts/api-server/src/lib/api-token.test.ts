@@ -64,3 +64,10 @@ test("contextFromReq: no token and no session ⇒ no scope/sub (unauthenticated 
 test("scopeForReq: no token ⇒ user-level (no accidental elevation)", () => {
   assert.equal(scopeForReq(tokenReq("nope")).level, "user");
 });
+
+test("BRK-7: an OmniProject API token is never forwarded to the broker as the caller's credential", () => {
+  assert.equal(contextFromReq(tokenReq("scoped-tok")).authHeader, undefined);
+  assert.equal(contextFromReq(tokenReq("broad-tok")).authHeader, undefined);
+  // A bearer that is NOT one of ours is still passed through unchanged (it is the caller's own credential).
+  assert.equal(contextFromReq(tokenReq("nope")).authHeader, "Bearer nope");
+});

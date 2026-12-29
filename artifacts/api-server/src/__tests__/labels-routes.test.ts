@@ -13,7 +13,7 @@ import { startHarness, adminCookie, cookie, memberCookie, type Harness } from ".
  * save/apply + error branches (bad overrides → 400, unknown preset → 404, a real preset → 200).
  * The overrides live as an org `label-overrides` config def, so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "labels-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 // Strong-auth PMO (amr: hwk) so the pmo authority is actually granted under real RBAC, not withheld.

@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * GET is any-authed; PUT is admin + validated boolean. Because enabling REDUCES the posture it is HELD for a
  * signed sign-off (202 + pending); disabling strengthens and applies immediately (200). Store enabled.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "error-telemetry-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

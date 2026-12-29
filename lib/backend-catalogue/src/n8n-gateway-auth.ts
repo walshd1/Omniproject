@@ -28,6 +28,17 @@
  * Each missing piece fails CLOSED with a 401 that names it. `OMNI_BROKER_ALLOW_UNSIGNED=true` — honoured
  * only while `BROKER_PSK` is unset — passes plaintext through, for a local gateway running in dev mode.
  *
+ * What the gate gives away, and keeps (security audit BRK-10):
+ *   - a refused request is told only that it was refused. WHY (not sealed, seal did not open, bad
+ *     signature, stale, replayed, retired key version) is a verdict on the caller's material and is
+ *     withheld unless `OMNI_BROKER_VERBOSE_REJECT=true` is set on the n8n host while it is being set up.
+ *     A host that is itself misconfigured (no key, crypto or `$env` blocked) still says so: that is the
+ *     same answer for every caller and it is how an operator finds the missing piece;
+ *   - `OMNI_BROKER_MIN_KEY_VERSION=N` refuses a request signed under a broker-key version below N, which
+ *     is how a key revoked in the gateway is retired on the n8n side without changing `BROKER_PSK`;
+ *   - the workflow saves NO run data (see {@link NO_EXECUTION_DATA}): the opened request carries
+ *     the signed-in user's credential, and n8n would otherwise keep it in its database until pruned.
+ *
  * The node sources are plain strings (n8n runs them, not us), kept dependency-free and pure so the
  * gateway's test-suite can execute them against the real signer/sealer.
  */
@@ -44,6 +55,23 @@ export const VERIFY_RESPOND_NODE = "Respond (verify)";
 export const VERIFY_PROBE_EXPR = "={{ $json.omniAuth.probe }}";
 export const SEAL_REPLY_NODE = "Seal reply";
 
+/**
+ * Workflow settings that stop n8n persisting run data. Every execution of these workflows holds the
+ * OPENED request — the signed-in user's bearer token included — in the data of its first nodes, and
+ * n8n's default is to write that to its database and keep it until pruning (security audit BRK-10).
+ * With these, n8n 1.x deletes the execution; n8n 2.x keeps a stub holding the request as it ARRIVED
+ * (still sealed) until it prunes it. The live-n8n job checks the database for the opened form on both.
+ * Applied by {@link withGatewayAuth}, so generated and hand-maintained workflows both carry it. To debug
+ * a run, switch saving back on for that workflow in the n8n editor and off again afterwards. The
+ * replay memory is workflow STATIC data, which n8n saves separately and is not affected.
+ */
+export const NO_EXECUTION_DATA = {
+  saveDataSuccessExecution: "none",
+  saveDataErrorExecution: "none",
+  saveManualExecutions: false,
+  saveExecutionProgress: false,
+} as const;
+
 /** Freshness window for a signed request, and the cap on remembered nonces (both mirrored in the JS). */
 export const GATEWAY_AUTH_MAX_AGE_MS = 5 * 60_000;
 export const GATEWAY_AUTH_MAX_NONCES = 5000;
@@ -58,15 +86,22 @@ const PREAMBLE = String.raw`let crypto = null;
 let psk = '';
 let allowUnsigned = false;
 let staticVersion = 1;
+let minVersion = 0;
+let verboseReject = false;
 let problem = '';
 try { crypto = require('crypto'); } catch (e) { problem = 'n8n does not allow the crypto module in Code nodes (set NODE_FUNCTION_ALLOW_BUILTIN=crypto)'; }
 try {
   psk = String($env.BROKER_PSK || '').trim();
   allowUnsigned = String($env.OMNI_BROKER_ALLOW_UNSIGNED || '').trim().toLowerCase() === 'true';
   staticVersion = Number($env.OMNI_BROKER_KEY_VERSION) || 1;
+  minVersion = Number($env.OMNI_BROKER_MIN_KEY_VERSION) || 0;
+  verboseReject = String($env.OMNI_BROKER_VERBOSE_REJECT || '').trim().toLowerCase() === 'true';
 } catch (e) { problem = problem || 'n8n is blocking environment access, so the broker key cannot be read (set N8N_BLOCK_ENV_ACCESS_IN_NODE=false)'; }
 const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
-const aesKey = () => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from('broker-psk/v2'), Buffer.from([1])]));`;
+const hkdf = (info) => hmac(hmac(Buffer.from('omniproject/hkdf/v1'), Buffer.from(psk, 'utf8')), Buffer.concat([Buffer.from(info), Buffer.from([1])]));
+const aesKey = () => hkdf('broker-psk/v2');
+// Replies are sealed under their OWN key, so a request can never be played back as a reply.
+const replyKey = () => hkdf('broker-psk/v2/reply');`;
 
 /** The `Gateway auth` Code node (Run Once for All Items). */
 export function gatewayAuthJs(): string {
@@ -79,7 +114,11 @@ const MAX_NONCES = ${GATEWAY_AUTH_MAX_NONCES};
 const input = $input.first().json || {};
 const headers = input.headers || {};
 const wire = input.body;
-const deny = (message) => [{ json: { success: false, data: {}, message: 'gateway authentication failed: ' + message, omniAuth: { ok: false } } }];
+// A refusal says THAT the request was refused. The reason is a verdict on the caller's material — it tells
+// someone probing the webhook which check their attempt reached — so it is withheld unless the operator
+// has switched OMNI_BROKER_VERBOSE_REJECT on while setting the host up. 'setup' marks the refusals that
+// describe this HOST (no key, crypto or $env blocked): identical for every caller, and always named.
+const deny = (reason, setup) => [{ json: { success: false, data: {}, message: 'gateway authentication failed' + (setup || verboseReject ? ': ' + reason : ''), omniAuth: { ok: false } } }];
 // The gateway forwards the signed-in user's credential ONCE: as 'auth' inside the seal, or as the
 // Authorization header on an unsealed (dev) request. It puts a token in payload.userContext only on
 // writes. Present the credential where workflow nodes read it — headers.authorization and
@@ -108,9 +147,9 @@ if (!psk) {
     const plain = wire && typeof wire === 'object' ? wire : {};
     return [{ json: { omniAuth: { ok: true, sealed: false, probe: isProbe(plain) }, headers: forwardCredential(plain, false), body: plain } }];
   }
-  return deny(problem || 'BROKER_PSK is not set on the n8n host');
+  return deny(problem || 'BROKER_PSK is not set on the n8n host', true);
 }
-if (problem) return deny(problem);
+if (problem) return deny(problem, true);
 if (!wire || typeof wire !== 'object' || typeof wire.enc !== 'string' || wire.enc.slice(0, 3) !== 'p2.') return deny('request is not sealed');
 
 let envelope = null;
@@ -138,6 +177,9 @@ if (!sig || !nonce || !Number.isFinite(ts)) return deny('missing request signatu
 
 const text = (v) => String(v === undefined || v === null ? '' : v);
 const version = bind && bind.bkver !== undefined && bind.bkver !== null ? bind.bkver : staticVersion;
+// A broker-key version the operator has retired on this host. The version travels inside the seal and
+// is covered by the signature, so it cannot be raised by anyone who lacks the key for the version claimed.
+if (minVersion > 0 && !(Number(version) >= minVersion)) return deny('retired key version');
 const master = hmac(psk, 'broker:v' + version).toString('hex');
 const key = bind ? hmac(master, [bind.sub, bind.smono, bind.salt].join('\n')).toString('hex') : master;
 const bindCanon = bind ? [bind.sub, bind.smono, bind.salt, text(bind.bkver)].join('\x1f') : '';
@@ -154,34 +196,53 @@ if (Math.abs(now - ts) > MAX_AGE_MS) return deny('stale request');
 
 // Single use. Workflow static data persists between production executions; it is not a lock, so under
 // concurrent executions this is best-effort — the freshness window above is the hard bound.
+//
+// Each nonce is remembered against the request's SIGNING time and kept for as long as that request can
+// still pass the freshness check (until ts + MAX_AGE_MS). Keeping it only for MAX_AGE_MS after ARRIVAL
+// forgot a request signed by a clock running ahead while it was still fresh — a replay window.
+// The memory is bounded. When it is full the oldest entries go, and a FLOOR is raised to the newest
+// signing time dropped: nothing signed at or before the floor is accepted again, so a dropped nonce can
+// never be replayed. Under overload this refuses the oldest in-flight requests rather than forgetting them.
 try {
   const store = $getWorkflowStaticData('global');
   const seen = store.omniNonces && typeof store.omniNonces === 'object' ? store.omniNonces : {};
+  const floor = Number(store.omniNonceFloor) || 0;
+  if (ts <= floor) return deny('stale request (replay window exceeded)');
   const kept = {};
   for (const k of Object.keys(seen)) if (now - seen[k] <= MAX_AGE_MS) kept[k] = seen[k];
   if (Object.prototype.hasOwnProperty.call(kept, nonce)) return deny('replayed request');
+  kept[nonce] = ts;
   const keys = Object.keys(kept);
-  if (keys.length >= MAX_NONCES) keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES + 1).forEach((k) => { delete kept[k]; });
-  kept[nonce] = now;
+  if (keys.length > MAX_NONCES) {
+    const dropped = keys.sort((a, b) => kept[a] - kept[b]).slice(0, keys.length - MAX_NONCES);
+    store.omniNonceFloor = Math.max(floor, kept[dropped[dropped.length - 1]]);
+    dropped.forEach((k) => { delete kept[k]; });
+    // The request being admitted may itself be among the oldest: it is then refused, not half-remembered.
+    if (!Object.prototype.hasOwnProperty.call(kept, nonce)) { store.omniNonces = kept; return deny('stale request (replay window exceeded)'); }
+  }
   store.omniNonces = kept;
 } catch (e) { /* static data unavailable (a manual test run) */ }
 
 return pass({ sub: bind ? text(bind.sub) : null });`;
 }
 
-/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways. */
+/** The `Seal reply` Code node: answer a sealed request with a sealed reply, so the hop is opaque both ways.
+ *  The reply uses the reply-direction key and the `r2.` prefix (the gateway's `openReply`). */
 export function sealReplyJs(): string {
   return String.raw`// OmniProject reply sealing — GENERATED, do not edit. A sealed request gets a sealed reply.
 const reply = $input.first().json;
-let auth = {};
-try { auth = $('${GATEWAY_AUTH_NODE}').first().json.omniAuth || {}; } catch (e) { auth = {}; }
-if (!auth.sealed) return [{ json: reply }];
 ${PREAMBLE}
+// Seal whenever the request arrived sealed. If the gate's verdict cannot be read — the node was renamed,
+// or this node was wired somewhere the gate did not run — fall back to the KEY: a host that holds one
+// seals, so a broken lookup can never turn a sealed conversation into a plaintext reply.
+let sealed = false;
+try { sealed = !!$('${GATEWAY_AUTH_NODE}').first().json.omniAuth.sealed; } catch (e) { sealed = !!psk; }
+if (!sealed) return [{ json: reply }];
 if (problem || !psk) throw new Error('cannot seal the reply: ' + (problem || 'BROKER_PSK is not set on the n8n host'));
 const iv = crypto.randomBytes(12);
-const sealer = crypto.createCipheriv('aes-256-gcm', aesKey(), iv);
+const sealer = crypto.createCipheriv('aes-256-gcm', replyKey(), iv);
 const body = Buffer.concat([sealer.update(JSON.stringify(reply), 'utf8'), sealer.final()]);
-return [{ json: { v: 2, enc: 'p2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
+return [{ json: { v: 2, enc: 'r2.' + Buffer.concat([iv, sealer.getAuthTag(), body]).toString('base64url') } }];`;
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────────────────────
@@ -209,6 +270,8 @@ type Connections = N8nConnections;
 export interface WrappableWorkflow {
   nodes: N8nNode[];
   connections: N8nConnections;
+  /** n8n workflow settings; {@link NO_EXECUTION_DATA} is merged in. */
+  settings?: Record<string, unknown>;
 }
 
 const WEBHOOK_TYPE = "n8n-nodes-base.webhook";
@@ -235,7 +298,8 @@ const suffixed = (base: string, n: number) => (n === 0 ? base : `${base} ${n + 1
  * Put gateway authentication around a workflow: every Webhook trigger is followed by
  * `Gateway auth → Authentic?` (false → a 401 `Reject`) and then a `Verify probe?` that answers the
  * Configurator's dry run with a no-op, every Respond-to-Webhook node is preceded by `Seal reply`, and
- * lookups of the raw webhook item are pointed at the opened envelope.
+ * lookups of the raw webhook item are pointed at the opened envelope. The workflow's settings are set
+ * to save no run data.
  *
  * Pure, deterministic (ids come from `nextId`) and IDEMPOTENT — wrapping an already-wrapped workflow
  * only refreshes the two Code nodes' source, so the hand-maintained blueprints can be re-run through it
@@ -342,5 +406,8 @@ export function withGatewayAuth<W extends WrappableWorkflow>(workflow: W, nextId
     connections[seal.name] = { main: [[{ node: respond.name, type: "main", index: 0 }]] };
   });
 
-  return { ...workflow, nodes, connections };
+  // A workflow with no webhook never opens a gateway request, so its settings are its own.
+  if (!nodes.some((n) => n.type === WEBHOOK_TYPE)) return { ...workflow, nodes, connections };
+  // The opened request (and with it the user's credential) must not be written to n8n's database.
+  return { ...workflow, nodes, connections, settings: { ...(workflow.settings ?? {}), ...NO_EXECUTION_DATA } };
 }

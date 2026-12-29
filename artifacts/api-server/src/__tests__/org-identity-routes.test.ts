@@ -12,7 +12,7 @@ import { startHarness, adminCookie, memberCookie, type Harness } from "./_harnes
  */
 
 // The sealed store must be on a temp dir so the config def persists where the booted app reads it.
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "org-identity-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

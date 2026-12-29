@@ -96,3 +96,21 @@ test("checkLogin is a no-op for a missing IP", async () => {
   const result = await checkLogin("user-1", undefined);
   assert.equal(result.flagged, false);
 });
+
+test("AUTHN-12: password sign-in records a location only AFTER the password has been verified", async () => {
+  // geoip-lite is not installed in unit tests, so the location map cannot be driven through the route.
+  // The property is an ordering inside one handler, so it is pinned on the source: a failed guess must
+  // return before the travel check, or the guesser's location becomes the account's "last sign-in" and
+  // the owner's next real sign-in is flagged as impossible travel.
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../routes/auth.ts"), "utf8");
+  const start = src.indexOf('router.post("/auth/local", ');
+  assert.ok(start > 0);
+  const handler = src.slice(start, src.indexOf("\nrouter.", start + 10));
+  const refused = handler.indexOf('"That username or password is incorrect."');
+  const travel = handler.indexOf("travelCheck(");
+  assert.ok(refused > 0 && travel > 0, "both the refusal and the travel check are in the handler");
+  assert.ok(travel > refused, "the travel check runs after the wrong-password return");
+  assert.equal(handler.indexOf("travelCheck(", travel + 1), -1, "and only once");
+});

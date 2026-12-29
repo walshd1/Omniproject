@@ -1,11 +1,12 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import crypto from "node:crypto";
 import { getSession } from "./auth";
-import { roleForReq, isDeprovisioned, ROLES } from "../lib/rbac";
+import { roleForReq, ROLES } from "../lib/rbac";
+import { streamSessionGuard } from "../lib/stream-session";
 import { addClient, clientCount, canAddClient } from "../lib/notify-hub";
 import { getUserPrefs } from "../lib/user-prefs";
 import { constantTimeEqual } from "../lib/crypto-keys";
-import { openSse, keepAlive, type SseStream } from "../lib/sse";
+import { openSse, keepAlive } from "../lib/sse";
 import { getNotifyBus, busMode } from "../lib/notify-bus";
 import { emitWebhookEvent } from "../lib/webhooks";
 import { routeNotification, getNotificationChannel, notificationSeverity } from "@workspace/backend-catalogue";
@@ -66,20 +67,8 @@ streamRouter.get("/notifications/stream", (req: Request, res: Response) => {
   // down at once if so (a long-lived SSE would otherwise outlive a SCIM `active=false`). keepAlive runs
   // `remove` (the notify-hub unsubscribe) EXACTLY ONCE whichever path fires — client disconnect OR the
   // onTick self-close — so the deprovision path can't leak a zombie client into the per-sub cap.
-  keepAlive(stream, req, remove, 25_000, () => revokedIfDeprovisioned(req, stream));
+  keepAlive(stream, req, remove, 25_000, streamSessionGuard(req, stream));
 });
-
-/**
- * keepAlive onTick for the notify stream: if the streaming principal was deprovisioned mid-connection,
- * emit a `revoked` frame and return true so the helper tears the stream down (and runs the addClient
- * unsubscribe once); otherwise return false and the helper writes its keepalive ping. Pure w.r.t. the
- * socket — closing + cleanup are the helper's job, which is what makes the unsubscribe leak-free.
- */
-export function revokedIfDeprovisioned(req: Request, stream: SseStream): boolean {
-  if (!isDeprovisioned(req)) return false;
-  stream.send("revoked", { reason: "deprovisioned" });
-  return true;
-}
 
 const INGEST_SECRET = process.env["NOTIFY_INGEST_SECRET"]?.trim();
 
