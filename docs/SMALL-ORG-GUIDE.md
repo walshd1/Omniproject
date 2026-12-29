@@ -47,6 +47,11 @@ docker compose -f docker-compose.slim.yml up -d
 n8n workflows refuse anything that isn't signed. Running the shell alone with no broker needs only
 `SESSION_SECRET`.)
 
+The slim stack answers on **this machine only** (`http://localhost:3000`) until you say otherwise. It
+starts in demo auth, where every visitor is an admin, so it is not published to your network by
+default. When other people need to reach it: set up sign-in first (OIDC, or in-app accounts), then
+start it with `OMNI_BIND_ADDR=0.0.0.0`.
+
 ## Pick your type in the Configurator
 
 The **Configurator** opens with **“Choose your deployment type”** — a card per customer type

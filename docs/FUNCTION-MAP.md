@@ -749,6 +749,17 @@ History-retention vocabulary — the durable time-series layer that lets the sel
 
 Server entrypoint.
 
+### `artifacts/api-server/src/lib/account-throttle.ts`
+
+Per-ACCOUNT ceiling on failed credential checks (security audit AUTHN-4).
+
+| Function | What it does |
+| --- | --- |
+| `accountThrottled` | True when this account has reached the failure ceiling for `kind` and must wait. |
+| `noteAuthFailure` | Count one failed check against the account. |
+| `clearAuthFailures` | Forget the account's failures after a successful check. |
+| `sendAccountThrottled` | Send the refusal for a throttled account. |
+
 ### `artifacts/api-server/src/lib/accounting-policy.ts`
 
 ACCOUNTING POLICY — the org-set finance variables the ledger postings read: the chart-of-accounts code map plus the depreciation policy (declining-balance factor + default method).
@@ -4185,6 +4196,15 @@ SHARED per-target authorization for a storage-target artifact operation (whitebo
 | --- | --- |
 | `authorizeStorageTarget` | SHARED per-target authorization for a storage-target artifact operation (whiteboards, wiki pages, …). |
 
+### `artifacts/api-server/src/lib/stream-session.ts`
+
+Session lifetime for long-lived streams.
+
+| Function | What it does |
+| --- | --- |
+| `streamEndReason` | PURE (given the registries): should a stream opened under these sessions end? `real` is the signed-in session (its sign-out, revocation and lifetime are what count); `effective` is the identity the stream acts as, which differs only under dev impersonation and is what the directory is asked about. |
+| `streamSessionGuard` | The keep-alive tick for a session-bound SSE stream: when the session it was opened under has ended (sign-out, revocation, key retirement, absolute lifetime) or its principal was deprovisioned, emit a `revoked` frame and return true so `keepAlive` closes the stream and runs its cleanup once. |
+
 ### `artifacts/api-server/src/lib/stt.ts`
 
 AI-assisted speech-to-text — provider-pluggable, governed, with Whisper as ONE provider.
@@ -4327,6 +4347,8 @@ How many reverse-proxy hops in front of this process to trust `X-Forwarded-*` fr
 | `resolveTrustProxy` | Resolve `TRUST_PROXY` to Express's `trust proxy` value: `false` (default/off), an explicit positive hop count, or `1` for a bare truthy value — never Express's unbounded `true`. |
 | `firstForwardedValue` | The FIRST value in a comma-separated `X-Forwarded-*` header — trimmed, or undefined when absent/empty. |
 | `forwardedForChain` | All entries of a comma-separated `X-Forwarded-*` header, left-to-right, trimmed, empties dropped. |
+| `stripForwardedPort` | One `X-Forwarded-For` entry with any source PORT removed: `203.0.113.9:50123` → `203.0.113.9`, `[2001:db8::1]:443` → `2001:db8::1`. |
+| `normaliseForwardedFor` | Express middleware: rewrite `X-Forwarded-For` so every entry is a bare address. |
 
 ### `artifacts/api-server/src/lib/undo-buffer.ts`
 
@@ -4718,6 +4740,7 @@ Authentication routes + the session helpers the rest of the gateway reads from.
 | `baseUrl` | The gateway's own public base URL for THIS request — see `resolveBaseUrl` for the hardening. |
 | `setSession` | Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`, `kver`) when absent and advancing the rotation sequence. |
 | `slideSession` | Slide the idle timeout forward on activity: re-stamp `seen` (throttled) so an active user stays signed in, and tidy up an expired/garbage session cookie. |
+| `sessionEndedSince` | Has a session that was read EARLIER ended since — signed out, revoked, its key retired, or past its absolute lifetime? For long-lived streams, which must stop when their session does. |
 | `getSession` | Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. |
 | `getRealSession` | The REAL signed-in session, ignoring any impersonation — used to authorise starting/stopping an impersonation against the genuine actor. |
 | `startImpersonation` | Begin an ephemeral impersonation on the current session (overwrites any prior one). |
@@ -4947,10 +4970,6 @@ NATIVE HANDOFF routes (companion-app bridge, roadmap X.1 — see docs/NATIVE-HAN
 ### `artifacts/api-server/src/routes/notifications-stream.ts`
 
 The notify-plane dispatch decision, traced/capturable like the broker seam.
-
-| Function | What it does |
-| --- | --- |
-| `revokedIfDeprovisioned` | keepAlive onTick for the notify stream: if the streaming principal was deprovisioned mid-connection, emit a `revoked` frame and return true so the helper tears the stream down (and runs the addClient unsubscribe once); otherwise return false and the helper writes its keepalive ping. |
 
 ### `artifacts/api-server/src/routes/odata.ts`
 

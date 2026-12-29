@@ -27,6 +27,12 @@ name: omniproject-standalone
 networks:
   omni-net:
     driver: bridge
+  # Only Traefik and the Docker socket proxy are on this network, and it has no route out. Every other
+  # container used to share a network with the proxy, so any one of them, if compromised, could list
+  # every container's configuration — environment and secrets included — through the Docker API.
+  socket-net:
+    driver: bridge
+    internal: true
 
 volumes:
   n8n_data:
@@ -54,7 +60,7 @@ services:
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock:ro"
     networks:
-      - omni-net
+      - socket-net   # reachable by Traefik only (see the networks block)
     restart: unless-stopped
 
   # ── Reverse proxy + TLS termination ─────────────────────────────────────────
@@ -108,6 +114,7 @@ services:
           - authentik.local
           - ollama.local
           - traefik.local
+      socket-net: {}
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
@@ -262,6 +269,10 @@ services:
       - "traefik.http.routers.ollama.rule=Host(`ollama.local`)"
       - "traefik.http.routers.ollama.entrypoints=websecure"
       - "traefik.http.routers.ollama.tls=true"
+      # Ollama's API has no authentication of its own (anyone who can reach it can run and pull models),
+      # so the published route asks for the same credentials as the Traefik dashboard. The gateway does
+      # not use this route: it reaches Ollama directly at http://ollama:11434 on the internal network.
+      - "traefik.http.routers.ollama.middlewares=dashboard-auth"
       - "traefik.http.services.ollama.loadbalancer.server.port=11434"
     healthcheck:
       test: ["CMD", "ollama", "list"]

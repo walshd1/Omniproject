@@ -20,7 +20,10 @@ data:
   {{- end }}
   {{- end }}
   {{- if and .Values.ingress.enabled (not (hasKey .Values.config "TRUST_PROXY")) }}
-  # Behind the chart's Ingress (one hop): read the client IP / scheme / host from X-Forwarded-*.
+  # Behind the chart's Ingress, assumed to be ONE hop: read the client IP / scheme / host from
+  # X-Forwarded-*. One hop is right for ingress-nginx, AWS ALB and Azure Application Gateway. A load
+  # balancer that appends its OWN address after the client's needs 2 — Google Cloud's external
+  # Application Load Balancer does (values-gke.yaml sets it). Set config.TRUST_PROXY to override.
   TRUST_PROXY: "1"
   {{- end }}
   {{- if .Values.persistence.enabled }}

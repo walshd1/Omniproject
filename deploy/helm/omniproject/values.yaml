@@ -161,6 +161,11 @@ config:
   # shares the controller's IP and per-IP login throttling is one bucket). Set it yourself if you
   # front the Service with your own proxy or a cloud load balancer adds a hop; leave it unset if
   # the Service is reached directly, where X-Forwarded-For is whatever the caller typed.
+  # GET THIS NUMBER RIGHT: too low and every user shares the load balancer's address (one login
+  # throttle bucket for everyone); too high and a caller can type the address they are seen as.
+  # Count the entries your load balancer APPENDS to X-Forwarded-For: ingress-nginx, AWS ALB and Azure
+  # Application Gateway append one (the client) → "1"; Google Cloud's external Application Load
+  # Balancer appends two (the client, then its own address) → "2" (set in values-gke.yaml).
   # TRUST_PROXY: "1"
   # Shared real-time bus. REQUIRED before running >1 replica (else SSE notifications drop).
   # REDIS_URL: "redis://redis:6379"

@@ -35,7 +35,7 @@ import { ipAllowGuard } from "./lib/ip-allow";
 import { maintenanceGuard } from "./lib/maintenance";
 import { requireTls } from "./lib/deployment-profile";
 import { stripDangerousKeys } from "./lib/safe-json";
-import { resolveTrustProxy } from "./lib/trust-proxy";
+import { resolveTrustProxy, normaliseForwardedFor } from "./lib/trust-proxy";
 import { configuredCorsOrigins } from "./lib/origin-allowlist";
 import { registerBrokerRetentionFromEnv } from "./history/broker-source";
 import { registerAttachmentsFromEnv } from "./attachments/sidecar-client";
@@ -55,6 +55,9 @@ const app: Express = express();
 // detection resolve to the public origin — but ONLY when the operator has confirmed a trusted
 // proxy is actually there (TRUST_PROXY). Off by default.
 app.set("trust proxy", resolveTrustProxy(process.env["TRUST_PROXY"]));
+// Some load balancers write `<ip>:<port>` into X-Forwarded-For; reduce every entry to a bare address
+// before anything reads req.ip (see normaliseForwardedFor).
+app.use(normaliseForwardedFor);
 
 // Response compression (gzip/brotli) — first in the chain so it wraps the final
 // body of every API + SPA response. SSE/ranged/binary responses pass through.

@@ -52,6 +52,32 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the ancestry check below needs history
+
+      # A release is a version tag whose commit is on main — nothing else. Without this, a tag pushed
+      # on any commit (or a manual run from any branch) built, published and ATTESTED an image, and the
+      # attestation is what tells a consumer "this is the project's build". The checks run before
+      # anything is built or pushed.
+      - name: Refuse anything that is not a version tag on main
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::Releases are built from a version tag, not from a $REF_TYPE ($REF_NAME). To re-run a release manually, choose the tag as the ref."
+            exit 1
+          fi
+          if ! printf '%s' "$REF_NAME" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
+            echo "::error::Tag '$REF_NAME' is not a version (expected 1.2.3, v1.2.3 or 1.2.3-rc.1)."
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::Tag '$REF_NAME' ($GITHUB_SHA) is not on main. Merge to main first, then tag that commit."
+            exit 1
+          fi
 
       # The tag name reaches every shell step as DATA (an env var), never spliced into script text.
       - name: Build the omni-shell image

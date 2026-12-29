@@ -7,10 +7,11 @@ name: omniproject-slim
 # containers OmniProject actually needs, sized for a single small team or
 # charity running on one small box. See docs/SMALL-ORG-GUIDE.md.
 #
-# Defaults assume DEPLOYMENT_PROFILE=self-hosted: plain HTTP on your LAN and
-# demo auth (every session is admin — fine for a single trusted operator) are
-# both ACCEPTED CHOICES for this profile, not blockers — the gateway won't
-# refuse to boot over them. Set DEPLOYMENT_PROFILE=nonprofit (or business) and
+# Defaults assume DEPLOYMENT_PROFILE=self-hosted: plain HTTP and demo auth
+# (every session is admin — fine for a single trusted operator) are both
+# ACCEPTED CHOICES for this profile, not blockers — the gateway won't refuse to
+# boot over them. Because demo auth has no login, the shell is published on
+# this machine only (127.0.0.1) until you set OMNI_BIND_ADDR=0.0.0.0. Set DEPLOYMENT_PROFILE=nonprofit (or business) and
 # wire OIDC_ISSUER_URL/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET the moment more than
 # one person needs their own account; nothing here blocks that upgrade path.
 # For remote (non-LAN) access, put a TLS reverse proxy in front — see
@@ -32,9 +33,11 @@ services:
     image: omniproject-shell:0.6.0
     container_name: omni-shell
     ports:
-      # Published on all interfaces by default — reachable on your LAN with no
-      # reverse proxy required. Set OMNI_SHELL_PORT to change the host port.
-      - "${OMNI_SHELL_PORT:-3000}:3000"
+      # Published on THIS MACHINE ONLY by default (http://localhost:3000). This profile starts in demo
+      # auth, where every visitor is an admin; published on all interfaces, that was every device on
+      # the network. To open it to your LAN, set up sign-in first (OIDC, or in-app accounts — see
+      # docs/SMALL-ORG-GUIDE.md), then set OMNI_BIND_ADDR=0.0.0.0. OMNI_SHELL_PORT changes the host port.
+      - "${OMNI_BIND_ADDR:-127.0.0.1}:${OMNI_SHELL_PORT:-3000}:3000"
     # Stateless gateway — drop privileges and run read-only, same as every other profile.
     security_opt:
       - no-new-privileges:true
