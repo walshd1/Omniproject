@@ -23,7 +23,7 @@ import { enforceReleaseProvenanceAtBoot } from "./lib/release-provenance";
 import { runSignedMigrations } from "./lib/release-migration";
 import { loadConfigDir } from "./lib/config-dir";
 import { assertSessionSecretForLocalPrincipals } from "./lib/session-secret-guard";
-import { localUsersActive } from "./lib/user-directory";
+import { localAuthEstablished } from "./lib/user-directory";
 import { readCacheEnabled, readCacheTtlMs } from "./broker/cache";
 import { startMetricExport } from "./lib/otlp-metrics";
 import { installProcessGuards } from "./lib/process-guards";
@@ -78,7 +78,7 @@ async function start(): Promise<void> {
   // native local accounts — a real password login that may have been bootstrapped while the env still read as
   // "demo". Now that the directory is loaded, refuse to serve on the public default secret if a real local
   // principal exists (this also transitively protects the at-rest master key, which derives from SESSION_SECRET).
-  assertSessionSecretForLocalPrincipals(localUsersActive());
+  assertSessionSecretForLocalPrincipals(localAuthEstablished());
 
   // Start the broker-log fan-out so this replica begins RECEIVING the fleet's live entries
   // immediately. In-process unless REDIS_URL is set — see lib/broker-log-bus.ts.

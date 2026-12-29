@@ -6,12 +6,12 @@ import { reauthWithPassword, type ReauthMethod } from "../../lib/reauth";
 import { stepUp } from "../../lib/step-up";
 
 /**
- * Inline "confirm it's you" prompt shown when the gateway refuses to enrol a sign-in factor on a session that
- * hasn't proven its identity recently (lib/reauth). A local account re-enters its password here and `onDone`
+ * Inline "confirm it's you" prompt shown when the gateway refuses to enrol a sign-in factor — or to change an
+ * in-app account — on a session that hasn't proven its identity recently (lib/reauth). A local account re-enters its password here and `onDone`
  * retries the enrolment straight away. Any other account is sent back through its sign-in provider — that
  * leaves the page, so the user picks the enrolment up again on return.
  */
-export function ReauthPrompt({ method, onDone, onCancel }: { method: ReauthMethod; onDone: () => void; onCancel: () => void }) {
+export function ReauthPrompt({ method, onDone, onCancel, reason }: { method: ReauthMethod; onDone: () => void; onCancel: () => void; /** Why a recent sign-in is needed here; defaults to the factor-enrolment wording. */ reason?: string }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -42,8 +42,7 @@ export function ReauthPrompt({ method, onDone, onCancel }: { method: ReauthMetho
     <div className="space-y-2 border border-border p-3" data-testid="reauth-prompt">
       <p className="text-xs font-semibold">Confirm it&apos;s you</p>
       <p className="text-xs text-muted-foreground">
-        Adding a sign-in factor needs a recent sign-in, so that someone who only has this open tab can&apos;t add
-        their own.
+        {reason ?? "Adding a sign-in factor needs a recent sign-in, so that someone who only has this open tab can't add their own."}
       </p>
       {method === "password" ? (
         <div className="flex items-end gap-2">

@@ -32,7 +32,7 @@ import { magicLinkEnabled, isValidEmail, mintMagicToken, verifyMagicToken, consu
 import { isDevMode } from "../lib/dev-mode";
 import { isDemoAuthFrom, localPasswordsAllowed } from "../lib/auth-config";
 import { isDemoAuth } from "../lib/auth-runtime";
-import { getActiveUserByUserName, createUser, anyUserExists, userDirectoryEnabled, localAdminRequiresPasskey } from "../lib/user-directory";
+import { getActiveUserByUserName, createUser, localAuthEstablished, userDirectoryEnabled, localAdminRequiresPasskey } from "../lib/user-directory";
 import { credentialsFor, getCredential, issueChallenge, consumeChallenge, verifyWebAuthnAssertion, AssertionError } from "../lib/passkey";
 import { verifyPassword, setPassword, credentialsEnabled, assertPasswordPolicy } from "../lib/user-credentials";
 import { generateTotpSecret, otpauthUrl, generateRecoveryCodes, verifyTotpStep } from "../lib/totp";
@@ -260,7 +260,7 @@ function readSession(req: Request): Session | null {
   }
 }
 
-function setSession(res: Response, session: Session): void {
+export function setSession(res: Response, session: Session): void {
   const now = Date.now();
   // Stamp issue + activity times (preserve the original issue time so the absolute
   // cap can't be reset by activity). Signed (cookie-parser) AND sealed (AES-256-GCM).
@@ -385,7 +385,7 @@ router.get("/auth/me", (req, res) => {
   // disabled it (downgrade prevention). `needsFirstAdmin` is the fresh-deployment bootstrap signal (no user yet
   // + no IdP) that surfaces the "claim first admin" form.
   const localSignInEnabled = userDirectoryEnabled() && credentialsEnabled() && localPasswordsAllowed();
-  const needsFirstAdmin = localSignInEnabled && !anyUserExists() && isDemoAuthFrom(process.env);
+  const needsFirstAdmin = localSignInEnabled && !localAuthEstablished() && isDemoAuthFrom(process.env);
   res.json({ authenticated: false, mode: isOidcConfigured ? "oidc" : "demo", user: null, role: "viewer", samlConfigured: isSamlConfigured(), samlStatus: samlConfigStatus(), oauth2Configured: isOAuth2Configured, magicLinkEnabled: magicLinkEnabled(), localSignInEnabled, needsFirstAdmin });
 });
 
@@ -777,11 +777,13 @@ router.post("/auth/local", async (req, res) => {
 // FIRST-ADMIN bootstrap — the ONLY unauthenticated user-creation path, and only on a genuinely fresh,
 // IdP-less deployment: no user exists yet AND no real IdP is configured (so the mode would otherwise be
 // demo = everyone-admin). It mints the first admin, ensures their group maps to `admin`, and signs them in —
-// which, by creating the first active user, flips the runtime OUT of demo mode. Closed forever after: once any
-// user exists, this 404s and further accounts go through the admin-gated /api/users route.
+// which, by creating the first user, flips the runtime OUT of demo mode. Closed forever after: once the roster
+// has been written, this 409s and further accounts go through the admin-gated /api/users route.
 router.post("/auth/local/bootstrap", async (req, res) => {
   if (!userDirectoryEnabled() || !credentialsEnabled() || !localPasswordsAllowed()) { res.status(404).json({ error: "In-app users are not available on this deployment." }); return; }
-  if (anyUserExists()) { res.status(409).json({ error: "This deployment already has users; ask an admin to add you." }); return; }
+  // Closed from the first user onwards, for good — including when the roster has since been emptied or can no
+  // longer be read. Reopening it then would let any anonymous visitor claim the admin account (audit AUTHN-3).
+  if (localAuthEstablished()) { res.status(409).json({ error: "This deployment already has users; ask an admin to add you." }); return; }
   if (!isDemoAuthFrom(process.env)) { res.status(409).json({ error: "An identity provider is configured; sign in through it instead." }); return; }
   const body = (req.body ?? {}) as { userName?: unknown; password?: unknown; displayName?: unknown; email?: unknown };
   const userName = typeof body.userName === "string" ? body.userName.trim() : "";

@@ -139,6 +139,13 @@ export function artifactStoreEnabled(): boolean {
   return !!process.env["OMNI_CONFIG_DIR"]?.trim();
 }
 
+/** Whether a collection's file EXISTS on disk — regardless of whether it can be decrypted or parsed. Lets a
+ *  caller tell "never written" from "written but unreadable / emptied" (see user-directory `localAuthEstablished`). */
+export function artifactCollectionExists(type: string, scope: ArtifactScope): boolean {
+  const f = fileFor(type, scope);
+  return !!f && fs.existsSync(f);
+}
+
 /**
  * Route guard for endpoints that need the encrypted-JSON store: when it isn't configured on this
  * deployment, write the standard `501` and return false; otherwise return true. Collapses the

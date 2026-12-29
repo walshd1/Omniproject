@@ -6,7 +6,7 @@ import { sealConfig, openConfig } from "./config-crypto";
 import { canonicalJson } from "./canonical-json";
 import { safeParseJson } from "./safe-json";
 import { productionSignals } from "./dev-mode-guard";
-import { localUsersActive } from "./user-directory";
+import { localAuthEstablished } from "./user-directory";
 import type { ChainDef } from "./approval-chain";
 
 /**
@@ -25,7 +25,7 @@ function approvalsAutoApply(): boolean {
   return (
     process.env["OMNI_APPROVALS_AUTO_APPLY"] === "1" &&
     productionSignals(process.env).length === 0 &&
-    !localUsersActive()
+    !localAuthEstablished()
   );
 }
 

@@ -77,10 +77,14 @@ export function reauthMethodFor(session: ReauthSession): "password" | "step_up" 
  * identity to protect (and confirms step-up in place), so it is exempt. Shared by the passkey routes
  * (approvals.ts) and the TOTP routes (auth.ts) so both factors enforce the identical rule.
  */
-export function enrolmentReauthDenial(session: ReauthSession, now: number): { error: string; code: "reauth_required"; method: "password" | "step_up"; windowMs: number } | null {
+export function enrolmentReauthDenial(
+  session: ReauthSession,
+  now: number,
+  what = "adding a sign-in factor",
+): { error: string; code: "reauth_required"; method: "password" | "step_up"; windowMs: number } | null {
   if (isDemoAuth() || reauthFresh(session, now)) return null;
   return {
-    error: "Confirm it's you before adding a sign-in factor: re-authenticate, then try again.",
+    error: `Confirm it's you before ${what}: re-authenticate, then try again.`,
     code: "reauth_required",
     method: reauthMethodFor(session),
     windowMs: stepUpWindowMs(),
