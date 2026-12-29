@@ -11,7 +11,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * folds those keys to the requested scope; everything else stays org-global. Admin-gated; the sealed store holds
  * the override config def.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "settings-scope-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

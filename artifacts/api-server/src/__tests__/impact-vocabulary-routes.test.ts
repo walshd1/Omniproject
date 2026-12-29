@@ -12,7 +12,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  *  - POST /api/projects/:id/raid accepts a scope-ADDED impact (the frozen enum gate is relaxed) but 400s garbage.
  */
 
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "impact-vocab-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

@@ -12,7 +12,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * The 502/broker-error catch is unreachable — the demo broker never throws on replay.
  * Time-travel now reads the `logging-sync` config def (Phase C), so enable the sealed store.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "history-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

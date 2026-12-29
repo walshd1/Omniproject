@@ -12,15 +12,19 @@ proofs of concept are local scripts that assert the flaw against this code.
 
 ## Headline
 
-**1 Critical, 10 High, 16 Medium, 16 Low.** The Critical, all ten Highs and every Medium are fixed in
-this change, and so is every Low except the parts listed under "Still open". Several are gaps in the November fixes
-(RESTORE-1, H1, WEBHOOK-1, TRUST_PROXY), and one (BRK-6) is a defect in the n8n gate that the
-November follow-up shipped and reported as verified. The statement in the 0.10.0 changelog draft that
-every audit finding was closed did not survive this round.
+**1 Critical, 10 High, 16 Medium, 16 Low.** All 43 are fixed. The first pass closed the Critical, the
+ten Highs and most of the rest, and left six findings partly open by choice (AUTHN-7, AUDITKEY-1,
+SECRET-2, AUTHN-9, BRK-10, CI-4); a follow-up closed those too, at the price of the default changes
+listed under "What the follow-up changed". Several findings are gaps in the November fixes (RESTORE-1,
+H1, WEBHOOK-1, TRUST_PROXY), and one (BRK-6) is a defect in the n8n gate that the November follow-up
+shipped and reported as verified. The statement in the first 0.10.0 changelog draft that every audit
+finding was closed did not survive this round.
 
-Status key: **FIXED** (patch + regression test in this change) · **PARTLY FIXED** (the exploitable part is
-closed; the remainder is under "Still open") · **OPT-IN** (the control ships but is off until configured) ·
-**ACCEPTED** (left as is, with the reason recorded).
+"Fixed" means a patch with a regression test, and the proof-of-concept re-run and failing. It does not
+mean independently re-audited: see "Not covered" for what this environment could not exercise.
+
+Status key: **FIXED** (patch + regression test). Where a fix leaves a bounded behaviour an operator
+should know about, it is listed under "Residual behaviour".
 
 ## What this change fixes
 
@@ -42,7 +46,7 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 | BRK-4 | An upload ticket reserves its storage key for the room and caller; recording consumes the reservation. | `__tests__/attachments-routes.test.ts` |
 | BRK-5 | A malformed percent-escape is a 400; the sidecar's server wrapper cannot be crashed by a handler error; `ATTACHMENTS_MAX_BYTES` is now read. | `services/attachments-broker/src/server.test.mjs` |
 | APPROVE-1 | The approvals inbox names the settings a held change weakens, the proposer and the time. API only: the app has no general approvals screen yet. | `lib/settings-guard.test.ts` |
-| AUDITKEY-1 (part) | Audit, provenance and session keys are never derived from `BROKER_PSK`. | `lib/key-registry.test.ts` |
+| AUDITKEY-1 | Audit, provenance and session keys are never derived from `BROKER_PSK`. The chain head records the audit-key version that sealed it and where each version took over, so a restart cannot return to a retired key, and verification refuses a link whose key version goes backwards or that sits after its version was retired. | `lib/key-registry.test.ts`, `lib/audit-chain.test.ts` |
 | F2 | A guest session is refused at `POST /api/mcp`. | `__tests__/mcp-guest.test.ts` |
 | F4 | Personal-task ownership matches `sub` and `email`, not the display name. | `__tests__/task-owner-identity.test.ts` |
 | AUTHN-4 (part) | Rate-limit keys reduce an IPv6 client to its /64. | `__tests__/login-throttle-ipv6.test.ts` |
@@ -55,50 +59,62 @@ Test paths are relative to `artifacts/api-server/src` unless they start with `se
 | STANDALONE-1 | The Docker socket proxy sits on its own internal network with Traefik only; the Ollama route requires the dashboard login. | `guard-compose` |
 | REL-1 | The release workflow refuses anything but a version tag whose commit is on `main`. | (workflow; exercised on the next tag) |
 | SLIM-1 | The slim profile publishes on `127.0.0.1` unless `OMNI_BIND_ADDR` says otherwise. | `guard-compose` |
-| AUTHN-7 | `MAGIC_LINK_ALLOWED` restricts magic-link sign-in to listed domains or addresses; the startup check warns when it is unset. | `__tests__/magic-link-allowlist.test.ts`, `lib/magic-link.test.ts` |
-| SECRET-2 | A known placeholder `SESSION_SECRET` is refused when local accounts exist; the startup check warns below 32 characters. | `lib/session-secret-local-users.test.ts`, `lib/security-check.test.ts` |
+| AUTHN-7 | Magic-link sign-in admits only the mailboxes `MAGIC_LINK_ALLOWED` names; with no list it admits no one, and open sign-up has to be asked for by name (`*`). The startup check reports both the empty and the open case. | `__tests__/magic-link-allowlist.test.ts`, `lib/magic-link.test.ts`, `lib/security-check.test.ts` |
+| SECRET-2 | A known placeholder `SESSION_SECRET` is refused when local accounts exist, and one under 32 characters is refused on any production-like deployment. `AT_REST_SECRET` keys stored secrets in its place, so a weak session secret can be replaced without losing sealed data. | `lib/session-secret-guard.test.ts`, `lib/security-check.test.ts` |
 | AUTHN-11 | A sign-in POST that announces a foreign Origin is refused. | `lib/csrf.test.ts` |
 | AUTHN-12 | Only a successful sign-in is recorded as the account's location. | `lib/impossible-travel.test.ts` (ordering pinned on the handler source) |
 | BRK-7 | An OmniProject API token is not forwarded to the broker as the caller's credential. | `lib/api-token.test.ts` |
 | BRK-8 | The generic command edge is behind the broker key guard. | `__tests__/command-edge-key-guard.test.ts` |
 | BRK-9 | A broker reply larger than `BROKER_MAX_REPLY_BYTES` (64 MiB) is refused instead of buffered. | `broker/broker-wire-hardening.test.ts` |
-| BRK-10 (part) | The verify probe's reply is read bounded and prototype-safe. | `broker/n8n-gateway-auth.test.ts` |
+| BRK-10 | The verify probe's reply is read bounded and prototype-safe. Shipped workflows tell n8n to save nothing of an execution, so the opened request (the user's token) is not written to its database; a `401` no longer says which check refused the request; `OMNI_BROKER_MIN_KEY_VERSION` retires a broker-key version on the n8n side; `Seal reply` seals by key when it cannot read the gate's verdict. | `broker/n8n-gateway-auth.test.ts`, `lib/backend-catalogue/src/workflow-generator.test.ts`, the live-n8n CI job |
 | F5 | Artifact-store filenames are injective: an id with special characters gets a hash-suffixed name, and its scope is stored inside the sealed file. | `lib/artifact-store.test.ts` |
 | F7 | A collaboration stream cannot be opened under a client id another participant holds; comments are budgeted per account per hour (`COMMENTS_MAX_PER_USER_HOUR`, default 300). | `__tests__/collab-routes.test.ts`, `lib/comments.test.ts` |
 | AUTHN-8 | A per-session revoke reaches every replica: a replica re-asks the shared store on first sight, after a failed read and every `SESSION_REVOKE_RECHECK_SECONDS` (15), and the request waits for the answer. | `__tests__/fleet-session-revocation.test.ts` |
-| AUTHN-9 (part) | The SAML replay-protection mode is decided after shared state has settled, and a warning is logged when it ends up off. | `lib/saml.test.ts` |
+| AUTHN-9 | The SAML replay-protection mode is decided after shared state has settled. With `REDIS_URL` set but no working Redis, SAML sign-in is refused (503) until Redis works or `SAML_STRICT_REPLAY` says which mode to use; the refusal is not cached. | `lib/saml.test.ts` |
 | AUTHN-10 | The passkey attestation policy is applied when a key is used, not only when it is enrolled. | `lib/webauthn-registration.test.ts` |
 | K8S-HA-1 | The HA overlay gives the n8n main and workers the gateway-auth settings. | (manifest) |
 | K8S-2 | Azure WireServer is in the metadata egress block; OTLP headers are rendered into the Secret; one n8n pin across compose and Kubernetes. | (manifests; the live-n8n CI job runs the new pin) |
-| CI-4 (part) | The semgrep job container is pinned by digest; throwaway `npm install`s name exact versions and run no install scripts; the workflow guard enforces both. | `scripts/src/guard-workflows.test.ts` |
+| CI-4 | The semgrep job container is pinned by digest; throwaway `npm install`s name exact versions and run no install scripts; pnpm is one exact version on every branch, in every workflow and in the Dockerfile. The workflow guard enforces all three. | `scripts/src/guard-workflows.test.ts` |
 
-## Still open after this change
+## What the follow-up changed
 
-Nothing here is reachable by an outsider on a deployment configured as the documentation says. Each item
-is a residual with its reason.
+The six findings the first pass left partly open are closed. Each fix changes a default; all are in the
+0.10.0 upgrade notes.
 
-- **AUDITKEY-1 (rest) — ACCEPTED.** A chain sealed under a superseded audit-key version still verifies.
-  Refusing it needs key versions that survive a restart; they do only when `SECURITY_STATE_FILE` is set,
-  and a check that holds on some deployments and silently not on others is worse than none. The key
-  separation that made the finding exploitable (the audit key derived from `BROKER_PSK`) is fixed.
-- **AUTHN-7 — OPT-IN.** Without `MAGIC_LINK_ALLOWED`, magic-link sign-in still admits any mailbox at the
-  default role. Changing the default would lock out existing magic-link deployments; the startup check
-  now says so.
-- **SECRET-2 — PARTLY FIXED.** A `SESSION_SECRET` shorter than 32 characters is reported, not refused:
-  refusing would stop existing deployments from booting on upgrade.
-- **AUTHN-8 — residual lag.** A replica that already knows a session learns of a revoke made elsewhere
-  within `SESSION_REVOKE_RECHECK_SECONDS` (default 15). If the shared store does not answer within
-  500 ms the request goes ahead and the check is retried on the next one.
-- **AUTHN-9 (rest) — ACCEPTED.** With `REDIS_URL` set but no working Redis client, SAML replay protection
-  is still off (a per-replica cache would reject legitimate sign-ins); it is now logged, and the
-  fleet-readiness gate already refuses traffic to such a replica.
-- **BRK-10 (rest) — ACCEPTED, documented in `artifacts/n8n-blueprints/README.md`.** n8n stores execution
-  data, which includes the opened request and so the user's bearer token, until it prunes it; the gate's
-  401 answers name the reason; the `Seal reply` node finds the gate by node name (a renamed node yields an
-  unsealed reply, which the gateway refuses); revoking a key version in the gateway does not reach n8n —
-  change `BROKER_PSK` on both sides.
-- **CI-4 (rest) — ACCEPTED.** Branches other than `main` install the latest pnpm by policy, so a breaking
-  pnpm release shows up on `next` and never on a release; `main` and the image stay pinned.
+| Finding | Before | Now |
+|---|---|---|
+| AUTHN-7 | `MAGIC_LINK_ENABLED` with no list admitted any mailbox. | No list admits no one. `MAGIC_LINK_ALLOWED=*` is open sign-up. |
+| SECRET-2 | A short `SESSION_SECRET` was reported. | Refused at boot on a production-like deployment. `AT_REST_SECRET` is the way to replace it and keep sealed data; `SESSION_SECRET_ALLOW_SHORT=true` boots unchanged meanwhile. |
+| AUDITKEY-1 | A link sealed under a retired audit-key version verified. | Refused: the key version may not go backwards, nor appear after the point the chain records it was retired. The version is restored from the chain head, not only from `SECURITY_STATE_FILE`. |
+| AUTHN-9 | `REDIS_URL` set but no Redis: SAML ran with no request binding. | SAML sign-in is refused until Redis works or `SAML_STRICT_REPLAY` is set. |
+| BRK-10 | n8n kept the opened request (the user's token) as execution data; a `401` named the failed check; a key revoked in the gateway still worked on n8n. | n8n is told to save nothing, and the opened request is not stored (n8n 2.x keeps the still-sealed request until it prunes it); a `401` says only that it was refused; `OMNI_BROKER_MIN_KEY_VERSION` retires a version on n8n. |
+| CI-4 | Branches other than `main` installed the latest pnpm. | One exact pnpm version on every branch. |
+
+## Residual behaviour
+
+None of these is an open finding; each is a bounded behaviour of a fix that an operator should know.
+
+- **AUTHN-8 — up to 15 seconds.** A replica that already knows a session learns of a revoke made
+  elsewhere within `SESSION_REVOKE_RECHECK_SECONDS` (default 15). If the shared store does not answer
+  within 500 ms the request goes ahead and the check is retried on the next one.
+- **SECRET-2 — data sealed under the old secret.** Moving a weak `SESSION_SECRET` to `AT_REST_SECRET`
+  takes it out of every session cookie, which is where it could be guessed from. Stored secrets remain
+  keyed by that old value until they are re-entered; there is no bulk re-key. Guessing it now needs the
+  sealed files themselves.
+- **AUDITKEY-1 — offline verification.** The retired-key check that catches a slice of forged links
+  needs the chain's own record of where each key version took over. The gateway's verify endpoint has
+  it; an offline verifier must be given it, and without it can only apply the "never backwards" check.
+- **BRK-10 — a leaked `BROKER_PSK`.** `OMNI_BROKER_MIN_KEY_VERSION` retires a derived key version and is
+  set by the operator after a revocation; it is not pushed from the gateway. Every version derives from
+  `BROKER_PSK`, so if that leaks it must be changed on both sides. n8n's replay memory is per workflow
+  and best-effort across workers in queue mode, as before.
+- **BRK-10 — what n8n 2.x keeps.** With saving switched off, n8n 1.x deletes the execution. n8n 2.x
+  keeps a stub of each execution that holds the request as it arrived: sealed, so the token inside opens
+  only with `BROKER_PSK`. Someone who takes the n8n database alone gets nothing readable; someone who
+  takes the database and n8n's environment can open the requests n8n has not yet pruned. The live-n8n
+  job reads the database on both versions and fails if the token or the gate's output is in it.
+- **BRK-10 — debugging.** n8n's execution list shows no run data for these workflows; saving has to be
+  switched on per workflow to debug a run, and the database holds credentials while it is.
 - **F5 — upgrade note.** A collection whose user, programme or project id contains a character outside
   `A–Z a–z 0–9 _ . @ -` (or is longer than 200 characters) moves to a new filename and the old file is no
   longer read. The old name cannot be adopted automatically, because that name is exactly what two ids
@@ -213,7 +229,7 @@ is a residual with its reason.
 | BRK-4 | Attachments: any well-formed `storageKey` is accepted at record time, so a contributor can alias another user's file and delete it, or evict a room's pointers. | reproduced | **FIXED** |
 | BRK-5 | One unauthenticated request (`/portal/%zz`) crashes the attachments sidecar. | reproduced | **FIXED** |
 | APPROVE-1 | The second approver of `settings.relax` is not shown what the change is. | reproduced | **FIXED** |
-| AUDITKEY-1 | The audit-chain key falls back to `BROKER_PSK`, which n8n also holds; chains under a revoked key version still verify. | reproduced | **PARTLY FIXED** (key separation done; version-regress check ACCEPTED) |
+| AUDITKEY-1 | The audit-chain key falls back to `BROKER_PSK`, which n8n also holds; chains under a revoked key version still verify. | reproduced | **FIXED** |
 | F2 | A portal guest reaches the MCP endpoint and reads uncurated project data (both features off by default). | reproduced | **FIXED** |
 | F3 | SSE relay has no backpressure: one contributor can exhaust gateway memory. | reviewer's run | **FIXED** |
 | F4 | Personal-task ownership is matched against the session display name. | reproduced | **FIXED** |
@@ -221,7 +237,7 @@ is a residual with its reason.
 | AUTHN-4 | Login throttle keys on the raw IPv6 address; no per-account limit. | reproduced | **FIXED** |
 | AUTHN-5 | Deactivating, deleting or re-passwording a local user leaves their sessions valid. | reproduced | **FIXED** |
 | AUTHN-6 | SSE streams outlive logout; their keep-alive trips fork detection and signs the user out everywhere. | reviewer's run | **FIXED** |
-| AUTHN-7 | Magic-link sign-in admits any mailbox at the default role; no allow-list. | reproduced | **OPT-IN** (`MAGIC_LINK_ALLOWED`) |
+| AUTHN-7 | Magic-link sign-in admits any mailbox at the default role; no allow-list. | reproduced | **FIXED** (no list admits no one) |
 | STANDALONE-1 | Standalone compose: the Docker socket proxy is reachable by every container; Ollama is routed without auth. | read | **FIXED** |
 | REL-1 | The release workflow builds and attests an image from any tag or branch. | read | **FIXED** |
 
@@ -232,19 +248,19 @@ is a residual with its reason.
 | BRK-7 | An OmniProject API token is forwarded to the vendor as the user credential. | reproduced | **FIXED** |
 | BRK-8 | The generic command edge is not behind the broker key guard. | reproduced | **FIXED** |
 | BRK-9 | No size bound on a broker reply. | reviewer's run | **FIXED** |
-| BRK-10 | Smaller broker items: bearer in n8n execution data, fixed-name `Seal reply` lookup, verbose 401 reasons, an unguarded parse of the verify probe's reply, key revocation not honoured by the gate. | read | **PARTLY FIXED** (probe parse; the rest ACCEPTED and documented) |
+| BRK-10 | Smaller broker items: bearer in n8n execution data, fixed-name `Seal reply` lookup, verbose 401 reasons, an unguarded parse of the verify probe's reply, key revocation not honoured by the gate. | read | **FIXED** |
 | F5 | Artifact-store scope filenames are not injective; two subs can share one file. | reproduced | **FIXED** |
 | F6 | Two more polynomial regular expressions (`settings.ts` digest recipients, `recurrence.ts`). | reproduced | **FIXED** |
 | F7 | Unbounded number of comment rooms; collab stream ids can be taken over. | read | **FIXED** |
-| AUTHN-8 | Fleet revocation is asynchronous and one-shot. On review it was worse than reported: a replica that had already seen a session never asked the shared store again, so a logout on one replica did not reach it at all. | reproduced | **FIXED** (≤ 15 s lag on replicas that know the session) |
-| AUTHN-9 | SAML replay protection is decided once and silently off when Redis is declared but not connected. | reviewer's run | **PARTLY FIXED** (start-up race and silence; the rest ACCEPTED) |
+| AUTHN-8 | Fleet revocation is asynchronous and one-shot. On review it was worse than reported: a replica that had already seen a session never asked the shared store again, so a logout on one replica did not reach it at all. | reproduced | **FIXED** (≤ 15 s; see Residual behaviour) |
+| AUTHN-9 | SAML replay protection is decided once and silently off when Redis is declared but not connected. | reviewer's run | **FIXED** (fails closed) |
 | AUTHN-10 | `WEBAUTHN_REQUIRE_ATTESTATION` is enforced at enrolment only. | reproduced | **FIXED** |
 | AUTHN-11 | Login CSRF on `/auth/local`. | reproduced | **FIXED** |
 | AUTHN-12 | A failed login records the attacker's location as the account's last login. | read | **FIXED** |
 | K8S-HA-1 | The HA overlay's n8n Deployment lacks the gateway-auth environment. | read | **FIXED** |
-| CI-4 | Pinning gaps the workflow guard does not see (job container tag, pnpm `latest`, unpinned `npm i`). | read | **PARTLY FIXED** (pnpm `latest` off `main` ACCEPTED) |
+| CI-4 | Pinning gaps the workflow guard does not see (job container tag, pnpm `latest`, unpinned `npm i`). | read | **FIXED** |
 | K8S-2 | OTLP headers in a ConfigMap; metadata block misses Azure WireServer; n8n pin drift between k8s and compose. | read | **FIXED** |
-| SECRET-2 | `SESSION_SECRET` has no length floor; the post-load guard checks one constant. | read | **PARTLY FIXED** (placeholders refused with local accounts; short secrets reported) |
+| SECRET-2 | `SESSION_SECRET` has no length floor; the post-load guard checks one constant. | read | **FIXED** (refused at boot) |
 
 ## What was attacked and held (not exhaustive)
 

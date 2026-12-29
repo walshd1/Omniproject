@@ -10,7 +10,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * (composition model, not a settings key). GET is any-authed; PUT is admin/PMO and validated
  * (null | string[]; anything else → 400). Persistence rides the sealed store, so enable it.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "methodology-composition-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

@@ -77,6 +77,23 @@ export function isActive(name: string, version: number): boolean {
   return !state(name).revoked.has(version);
 }
 
+/**
+ * Advance a key to at least `version`, retiring every version below it. ADVANCE-ONLY: a lower or equal
+ * version changes nothing. A key's version only ever moves by revocation, so a durable artefact that
+ * proves the key reached version N (the audit chain's head records the version that sealed it) is
+ * proof that versions below N were revoked — which is how a revocation survives a restart on a
+ * deployment that persists the artefact but not the registry (security audit AUDITKEY-1). Returns
+ * whether anything changed.
+ */
+export function advanceKeyVersion(name: KeyName, version: number): boolean {
+  if (!Number.isInteger(version) || version < 1 || version > 1_000_000) return false;
+  const s = state(name);
+  if (version <= s.version) return false;
+  for (let v = s.version; v < version; v++) s.revoked.add(v);
+  s.version = version;
+  return true;
+}
+
 /** Derive the signing material for a key version (hex). */
 export function derivedKey(name: string, version: number = currentVersion(name)): string {
   return createHmac("sha256", master(name)).update(`${name}:v${version}`).digest("hex");

@@ -38,7 +38,12 @@ test("generateWorkflow builds the fixed scaffold plus a switch, per-action, and 
     assert.ok(nodeByName(wf, name), `expected a "${name}" node`);
   }
   assert.equal(wf.active, false);
-  assert.equal(wf.settings.executionOrder, "v1");
+  assert.equal(wf.settings["executionOrder"], "v1");
+  // BRK-10: the opened request carries the user's credential — n8n must not keep it as execution data.
+  assert.deepEqual(
+    { ok: wf.settings["saveDataSuccessExecution"], err: wf.settings["saveDataErrorExecution"], manual: wf.settings["saveManualExecutions"], progress: wf.settings["saveExecutionProgress"] },
+    { ok: "none", err: "none", manual: false, progress: false },
+  );
   assert.equal(wf.name, "OmniProject — Acme Tracker");
   assert.equal(wf.meta.templateId, "omniproject-acme");
   // The backend's own env, plus what the gateway-authentication nodes need on the n8n host.

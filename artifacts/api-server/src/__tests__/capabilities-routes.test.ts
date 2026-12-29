@@ -13,7 +13,7 @@ import { startHarness, adminCookie, type Harness } from "./_harness";
  * enable the sealed store. The 502 catch blocks depend on a broker read fault (the
  * demo broker never throws on reads) and are unreachable here.
  */
-process.env["SESSION_SECRET"] ??= "integration-harness-secret";
+process.env["SESSION_SECRET"] ??= "integration-harness-secret-for-tests-only";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "capabilities-routes-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 

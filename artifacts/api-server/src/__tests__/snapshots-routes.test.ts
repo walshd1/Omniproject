@@ -7,7 +7,7 @@ import type { SnapshotBundle } from "../lib/snapshot";
 
 /** Snapshot capture + verify over the REAL app (any authed session). Signing is OFF in tests, so the
  *  proof is content-integrity; the signed path is unit-tested in lib/snapshot.test.ts. */
-const SECRET = "test-session-secret-snapshots";
+const SECRET = "test-session-secret-snapshots-padded-to-32-chars";
 process.env["SESSION_SECRET"] = SECRET;
 process.env["NODE_ENV"] = "production";
 process.env["RATE_LIMIT_DISABLED"] = "true";

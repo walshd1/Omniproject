@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env["SESSION_SECRET"] = "test-session-secret-do-not-use";
+process.env["SESSION_SECRET"] = "test-session-secret-do-not-use-padded-to-32-chars";
 const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "user-dir-"));
 process.env["OMNI_CONFIG_DIR"] = CONFIG_DIR;
 
