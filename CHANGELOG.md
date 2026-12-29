@@ -6,10 +6,71 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+Fixes from the December 2026 security audit
+([docs/security/SECURITY-AUDIT-2026-12.md](docs/security/SECURITY-AUDIT-2026-12.md)), which found one
+Critical and ten High issues after 0.10.0 was prepared. Not every finding is closed: the audit document
+lists what is still open and which fixes are waiting on a maintainer decision.
+
+**Upgrade notes — action required.**
+
+- **Custom brokers under `BROKER_PSK`.** The gateway now refuses a reply that is not sealed, and the
+  reference broker refuses a request that is not sealed and signed. The generated n8n workflows already
+  comply. A hand-built broker that replies in plaintext needs `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the
+  gateway until it seals its replies; a reference-broker caller that cannot sign needs
+  `BROKER_REQUIRE_SIG=false` on the broker.
+- **Audit and provenance keys.** With `AUDIT_KEY` and `PROVENANCE_KEY` unset and `BROKER_PSK` set, these
+  keys were derived from `BROKER_PSK`; they now derive from `SESSION_SECRET`. Audit seals written before
+  the upgrade stop verifying. Set `AUDIT_KEY` to a dedicated secret going forward; to keep verifying an
+  old chain, verify it with `AUDIT_KEY` set to the old `BROKER_PSK` value.
+- **Local users.** Creating, editing or deleting a user, and setting a password, need a recent sign-in
+  (`403 { code: "reauth_required" }` otherwise). The last active admin cannot be removed or demoted
+  (`409 { code: "last_admin" }`). A deployment that has ever had a local user no longer falls back to
+  demo sign-in if the roster is emptied; to return to demo mode deliberately, remove
+  `artifacts/users/org.json` from the config directory.
+- **Restores and rollbacks.** Full restore, portable restore, version rollback and environment
+  activate/promote hold any security-relaxing setting for sign-off and answer `202 { pending }` (or list
+  the held keys in `pending`) instead of applying it.
+- **Approval redirect** needs a step-up (`403 { code: "step_up_required" }`).
+- **Personal tasks** are matched to their owner by `sub` or email. If your backend names assignees only
+  by display name, set `TASK_OWNER_MATCH_NAME=true`.
+- **Attachments.** `POST /attachments/:roomId` accepts only a `storageKey` issued to the caller for that
+  room by `…/upload-ticket`, once. Malformed room ids are a 400.
+
+### Security
+
+- **A login-flow cookie could be replayed as a session (Critical).** The cookie set by
+  `/auth/oauth2/login`, `/auth/login` and step-up was sealed with the session key, and the session reader
+  accepted any object. An anonymous caller could copy it into `omni_session` and be treated as signed in.
+  Flow cookies now use their own purpose-bound keys and a session must name a principal.
+- **Local-user deployments could fall back to anonymous admin.** Deleting or deactivating every user, or
+  an unreadable roster, re-enabled demo sign-in. Leaving demo auth is now one-way.
+- **User administration** needs a fresh proof of presence, cannot remove the last admin, and revokes the
+  sessions of a user who is deactivated, deleted, moved between groups or given a new password.
+- **Approval redirect could defeat dual control.** One admin could redirect a pending stage to accounts
+  they controlled. A redirect now needs a step-up, cannot lower the stage's authority or approver count,
+  and cannot name the redirector or the proposer.
+- **Restore, rollback and environment switches bypassed the sign-off** that a direct settings change
+  needs. They now go through the same guard.
+- **Comments and attachments: a truncated room id read every room of its kind.** Room ids are validated
+  and matched exactly.
+- **Broker wire.** The caller's bearer token is no longer passed to a backend as record data (OmniStore
+  stored it in the row and returned it to every reader); a broker holding a key refuses callers that do
+  not use it, and ignores cleartext action and Authorization headers on a sealed request; the gateway
+  refuses a reply that is plaintext, does not open, or is its own request played back.
+- **Attachments.** A storage key is bound to the room and user it was issued to. One malformed URL no
+  longer stops the attachments sidecar, which now also honours `ATTACHMENTS_MAX_BYTES`.
+- **Approvers can see what they are approving.** The approvals inbox names the settings a held change
+  weakens, who proposed it and when.
+- **Audit-chain key** is no longer derivable from the broker's shared key.
+- **Guest accounts** are refused at the MCP endpoint.
+- **Login throttle** treats an IPv6 /64 as one client.
+- Two more regular expressions that were quadratic on crafted input are gone.
+
 ## [0.10.0] — 2026-12-24
 
 A **security-hardening** release. It closes every remaining finding from the November 2026 security
-audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)), puts the
+audit ([docs/security/SECURITY-AUDIT-2026-11.md](docs/security/SECURITY-AUDIT-2026-11.md)) — a second
+audit in December found more, see *Unreleased* above — puts the
 n8n gateway-authentication gate under test against a real n8n on every pull request, and adds one
 backend.
 

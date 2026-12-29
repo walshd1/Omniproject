@@ -149,9 +149,13 @@ are dropped (so nothing sensitive is on the wire in cleartext):
 
 Every request carries a **detached HMAC** so you can refuse forged, replayed,
 stale or header-tampered traffic. The reference broker **verifies it** (`p2`): a
-present-but-invalid signature is **401**; an absent signature is allowed unless
-`BROKER_REQUIRE_SIG` is set, which makes a signature mandatory (closing the
-strip-the-header downgrade). Dry-run `verify:true` probes are exempt (they touch
+present-but-invalid signature is **401**. When the broker holds `BROKER_PSK`, an
+unsealed or unsigned request is **401** as well (a broker that has a key refuses
+callers who do not use it; `BROKER_REQUIRE_SIG=false` is the explicit opt-out).
+Without a key, an absent signature is allowed unless `BROKER_REQUIRE_SIG=true`.
+On a sealed request the action and the caller's credential are read **only from
+inside the seal** — a cleartext `X-OmniProject-Action` or `Authorization` header
+is ignored. Dry-run `verify:true` probes are exempt (they touch
 no backend). That exemption is only safe if it is true: a broker **MUST** answer a
 `verify:true` request with the no-op acknowledgement **before** dispatching any
 action, and must decide "this is a probe" in exactly one place — an unsigned
@@ -233,7 +237,14 @@ key when the request was bound, else the static broker key), set:
 | `X-Omni-Resp-Ts` | Signing time (epoch ms); the gateway rejects outside its freshness window. No nonce — a response is bound to its request, so replay isn't meaningful. |
 
 The gateway **verifies-when-present** and rejects a bad/stale signature as a broker error; an
-unsigned reply is accepted unless `BROKER_REQUIRE_RESP_SIG` is set on the gateway. Reference:
+unsigned reply is accepted unless `BROKER_REQUIRE_RESP_SIG` is set on the gateway.
+
+**Under `BROKER_PSK` the reply MUST be sealed** (`{ "v": 1, "enc": "<token>" }`, the same envelope as the
+request). The gateway rejects a 2xx reply that is plaintext, that does not open, or that opens to a
+request-shaped object (its own request played back). `BROKER_ALLOW_PLAINTEXT_REPLY=true` on the gateway
+restores the old leniency for a broker that cannot seal yet. A broker **MUST NOT** store or return the
+request's transport fields (`payload.userContext`, `payload.origin`, `auth`, `__bind`) as record data;
+the gateway strips `userContext` and `__bind` from whatever comes back. Reference:
 `signBrokerResponse` / `verifyBrokerResponse` in `lib/broker-hmac.ts`.
 
 **Advertise your protocol support.** Include a `protocol` block in your `get_capabilities` reply so
