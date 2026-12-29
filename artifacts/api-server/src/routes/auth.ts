@@ -4,6 +4,7 @@
  * signed httpOnly session cookie, and (in demo mode, no IdP) issues a local admin
  * session. `getSession(req)` here is the single source of the caller's identity.
  */
+import { accountThrottled, noteAuthFailure, clearAuthFailures, sendAccountThrottled } from "../lib/account-throttle";
 import { randomBytes } from "node:crypto";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import {
@@ -328,6 +329,25 @@ export function slideSession(req: Request, res: Response, next: NextFunction): v
     }
   }
   next();
+}
+
+/**
+ * Has a session that was read EARLIER ended since — signed out, revoked, its key retired, or past its
+ * absolute lifetime? For long-lived streams, which must stop when their session does.
+ *
+ * This is deliberately not `readSession`: no cookie is being presented. A stream holds the cookie it was
+ * opened with, and the browser's copy has rotated since; putting the old copy back through the reader
+ * looked like a replayed, superseded cookie and revoked every session the user had (security audit
+ * AUTHN-6). So nothing here registers, sequence-checks or records the session, and the idle timeout is
+ * skipped — the snapshot's last-seen time says nothing about whether the user is still active.
+ */
+export function sessionEndedSince(session: Session, now: number = Date.now()): boolean {
+  const { seen: _seen, ...withoutIdle } = session;
+  if (isSessionExpired(withoutIdle as Session, now)) return true;
+  if (!isActive("session", session.kver ?? 1)) return true;
+  if (session.sub && session.iat && session.iat < userSessionsRevokedAt(session.sub)) return true;
+  if (session.sub && session.salt && isSessionRevoked(session.sub, session.salt, now)) return true;
+  return false;
 }
 
 // Exposed so other routes (e.g. the n8n proxy) can pull the bearer token. Applies
@@ -756,6 +776,8 @@ router.post("/auth/local", async (req, res) => {
   if (!userName || !password) { res.status(400).json({ error: "Enter your username and password." }); return; }
   // Downgrade prevention: local passwords are unavailable once stronger SSO is configured (unless recovery).
   if (!userDirectoryEnabled() || !credentialsEnabled() || !localPasswordsAllowed()) { res.status(404).json({ error: "In-app sign-in is not available on this deployment." }); return; }
+  // Per-account ceiling, keyed by the name as typed so a username that does not exist behaves the same.
+  if (await accountThrottled("password", userName)) { sendAccountThrottled(res); return; }
   const user = getActiveUserByUserName(userName);
   // Verify UNCONDITIONALLY — even when the user is missing — so response timing can't enumerate accounts.
   // verifyPassword runs a dummy scrypt for an absent credential (user-credentials.ts), which is the whole
@@ -767,10 +789,12 @@ router.post("/auth/local", async (req, res) => {
   const ok = !!user && passwordOk;
   const travel = user ? await travelCheck(user.id, user.email || user.id, req.ip) : {};
   if (!ok || !user) {
+    await noteAuthFailure("password", userName);
     recordRequestAudit(req, { category: "request", action: "auth.local.login", write: true, result: "error", status: 401, meta: { userName } });
     res.status(401).json({ error: "That username or password is incorrect." });
     return;
   }
+  await clearAuthFailures("password", userName);
   establishSession(res, {
     sub: user.id, name: user.displayName || user.userName, email: user.email || undefined,
     roles: user.groups, accessToken: "local", amr: ["pwd"], local: true, ...travel,
@@ -819,17 +843,20 @@ router.post("/auth/local/bootstrap", async (req, res) => {
 // enrolment gate (lib/step-up reauthFresh). It deliberately does NOT stamp `stepUpAt` or add a strong `amr`:
 // a password alone must never unlock a step-up-gated action or the admin/PMO strong-auth requirement.
 // Covered by the strict per-IP loginLimiter (routes/index.ts), like every other password-verifying path.
-router.post("/auth/local/reauth", (req, res) => {
+router.post("/auth/local/reauth", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   if (s.local !== true || !userDirectoryEnabled() || !credentialsEnabled()) {
     res.status(404).json({ error: "Password re-authentication is only available to in-app accounts." }); return;
   }
   const password = typeof (req.body as { password?: unknown } | undefined)?.password === "string" ? (req.body as { password: string }).password : "";
+  if (await accountThrottled("password", s.sub)) { sendAccountThrottled(res); return; }
   if (!password || !verifyPassword(s.sub, password)) {
+    await noteAuthFailure("password", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "That password is incorrect." }); return;
   }
+  await clearAuthFailures("password", s.sub);
   setSession(res, { ...s, reauthAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.local.reauth", write: true, result: "success" });
   res.json({ ok: true, windowMs: stepUpWindowMs() });
@@ -1114,16 +1141,19 @@ router.post("/auth/totp/confirm", async (req, res) => {
 
 // POST /auth/totp/step-up — prove a code (or a recovery code) to strengthen the session. Replay-protected:
 // a TOTP code's step must exceed the last consumed one, so it can't be re-used inside its ~90s window.
-router.post("/auth/totp/step-up", (req, res) => {
+router.post("/auth/totp/step-up", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec?.confirmed) { res.status(409).json({ error: "No authenticator is enrolled for this account.", needsEnrolment: true }); return; }
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
   if (!passesTotpChallenge(s.sub, rec, (req.body ?? {}) as { code?: unknown; recoveryCode?: unknown }, Math.floor(Date.now() / 1000))) {
+    await noteAuthFailure("factor", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.totp.stepup", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "That code is incorrect, expired, or already used." }); return;
   }
   const amr = Array.from(new Set([...(s.amr ?? []), "otp"]));
+  await clearAuthFailures("factor", s.sub);
   setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.totp.stepup", write: true, result: "success" });
   res.json({ ok: true });
@@ -1148,10 +1178,13 @@ router.post("/auth/recovery/verify", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const code = strField((req.body as { recoveryCode?: unknown } | undefined)?.recoveryCode);
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
   if (!(await consumeRecoveryCode(s.sub, code))) {
+    await noteAuthFailure("factor", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "That recovery code is not valid, or has already been used." }); return;
   }
+  await clearAuthFailures("factor", s.sub);
   setSession(res, { ...s, factorAt: Date.now(), reauthAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "success" });
   res.json({ ok: true, remaining: await recoveryCodesRemaining(s.sub) });
@@ -1176,12 +1209,14 @@ router.post("/auth/recovery/regenerate", async (req, res) => {
 
 // POST /auth/totp/disable — turn 2FA off. Requires proving a current code (or recovery code) so a hijacked
 // live session can't silently strip the second factor.
-router.post("/auth/totp/disable", (req, res) => {
+router.post("/auth/totp/disable", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec?.confirmed) { res.status(409).json({ error: "Two-factor isn't enabled for this account." }); return; }
+  if (await accountThrottled("factor", s.sub)) { sendAccountThrottled(res); return; }
   if (!passesTotpChallenge(s.sub, rec, (req.body ?? {}) as { code?: unknown; recoveryCode?: unknown }, Math.floor(Date.now() / 1000))) {
+    await noteAuthFailure("factor", s.sub);
     recordRequestAudit(req, { category: "request", action: "auth.totp.disable", write: true, result: "error", status: 401 });
     res.status(401).json({ error: "Confirm a current authenticator code to disable two-factor." }); return;
   }
