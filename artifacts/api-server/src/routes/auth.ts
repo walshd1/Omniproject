@@ -48,7 +48,8 @@ import { isProductionLike } from "../lib/dev-mode-guard";
 import { ensureCsrfCookie, setCsrfCookie, newCsrfToken } from "../lib/csrf";
 import { checkLogin } from "../lib/impossible-travel";
 import { recordAudit, recordRequestAudit } from "../lib/audit";
-import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial, idpReauthEvidence, stepUpEarned, sessionAuthAt } from "../lib/step-up";
+import { stepUpFresh, stepUpWindowMs, enrolmentReauthDenial, factorAdditionDenial, idpReauthEvidence, stepUpEarned, sessionAuthAt } from "../lib/step-up";
+import { accountHasFactor, consumeRecoveryCode, issueRecoveryCodes, recoveryCodesRemaining } from "../lib/recovery-codes";
 import { envFlag } from "../lib/env";
 
 const router = Router();
@@ -876,7 +877,7 @@ router.post("/auth/passkey/step-up", async (req, res) => {
   }
   // Strengthen the session: add the hardware-key AMR (default member of STRONG_AMR) + stamp step-up freshness.
   const amr = Array.from(new Set([...(s.amr ?? []), "hwk"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.passkey.stepup", write: true, result: "success" });
   res.json({ ok: true, strongAuth: true });
 });
@@ -1058,7 +1059,7 @@ router.get("/auth/totp/status", (req, res) => {
 
 // POST /auth/totp/enrol — start enrolment: mint a secret, return it + the otpauth:// URI for the QR code.
 // The enrolment isn't active until /auth/totp/confirm proves a code, so a half-finished enrol can't lock a user out.
-router.post("/auth/totp/enrol", (req, res) => {
+router.post("/auth/totp/enrol", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   if (!totpStoreEnabled()) { res.status(503).json({ error: "Two-factor is not configured on this instance (set OMNI_CONFIG_DIR or TOTP_FILE)." }); return; }
@@ -1070,6 +1071,12 @@ router.post("/auth/totp/enrol", (req, res) => {
     recordRequestAudit(req, { category: "request", action: "auth.totp.enrol", write: true, result: "error", status: 403 });
     res.status(403).json(denial); return;
   }
+  // The account already has a factor (a passkey): a fresh password is not enough to add another (AUTHN-2).
+  const factorDenial = factorAdditionDenial(s, await accountHasFactor(s.sub), Date.now());
+  if (factorDenial) {
+    recordRequestAudit(req, { category: "request", action: "auth.totp.enrol", write: true, result: "error", status: 403 });
+    res.status(403).json(factorDenial); return;
+  }
   const secret = generateTotpSecret();
   beginEnrolment(s.sub, secret, Date.now());
   const account = s.email || s.sub;
@@ -1079,11 +1086,17 @@ router.post("/auth/totp/enrol", (req, res) => {
 
 // POST /auth/totp/confirm — finish enrolment: verify a code against the pending secret, then activate 2FA,
 // hand back the one-time recovery codes (shown once), and step the session up.
-router.post("/auth/totp/confirm", (req, res) => {
+router.post("/auth/totp/confirm", async (req, res) => {
   const s = readSession(req);
   if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
   const rec = getTotp(s.sub);
   if (!rec || rec.confirmed) { res.status(409).json({ error: "No pending 2FA enrolment. Start with /auth/totp/enrol." }); return; }
+  // A pending enrolment can outlive the proof it was started under (or predate a passkey): re-check here.
+  const factorDenial = factorAdditionDenial(s, await accountHasFactor(s.sub), Date.now());
+  if (factorDenial) {
+    recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "error", status: 403 });
+    res.status(403).json(factorDenial); return;
+  }
   const step = verifyTotpStep(rec.secret, strField((req.body as { code?: unknown })?.code), Math.floor(Date.now() / 1000));
   if (step === null) {
     recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "error", status: 400 });
@@ -1092,7 +1105,7 @@ router.post("/auth/totp/confirm", (req, res) => {
   const recoveryCodes = generateRecoveryCodes();
   confirmEnrolment(s.sub, recoveryCodes, step, Date.now());
   const amr = Array.from(new Set([...(s.amr ?? []), "otp"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.totp.confirm", write: true, result: "success" });
   res.json({ ok: true, recoveryCodes });
 });
@@ -1109,9 +1122,54 @@ router.post("/auth/totp/step-up", (req, res) => {
     res.status(401).json({ error: "That code is incorrect, expired, or already used." }); return;
   }
   const amr = Array.from(new Set([...(s.amr ?? []), "otp"]));
-  setSession(res, { ...s, amr, stepUpAt: Date.now() });
+  setSession(res, { ...s, amr, stepUpAt: Date.now(), factorAt: Date.now() });
   recordRequestAudit(req, { category: "request", action: "auth.totp.stepup", write: true, result: "success" });
   res.json({ ok: true });
+});
+
+// ── Account recovery codes ───────────────────────────────────────────────────────────────────────────────
+// The way back in for someone who has lost their only factor. The first factor's enrolment returns a set of
+// single-use codes once (authenticator: /auth/totp/confirm; passkey: POST /approvals/passkey). Presenting
+// one here counts as proving a factor the account holds — enough to enrol a replacement, and nothing more:
+// it stamps `factorAt` (+ the enrolment re-check anchor), NOT `stepUpAt`, and adds no strong `amr`, so a
+// recovery code never unlocks a step-up-gated action or the admin strong-auth gate by itself.
+
+// GET /auth/recovery/status — how many unused codes remain, and whether the account has a factor at all.
+router.get("/auth/recovery/status", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  res.json({ hasFactor: await accountHasFactor(s.sub), remaining: await recoveryCodesRemaining(s.sub) });
+});
+
+// POST /auth/recovery/verify — spend one recovery code to prove a factor. Rate-limited (loginLimiter).
+router.post("/auth/recovery/verify", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  const code = strField((req.body as { recoveryCode?: unknown } | undefined)?.recoveryCode);
+  if (!(await consumeRecoveryCode(s.sub, code))) {
+    recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "error", status: 401 });
+    res.status(401).json({ error: "That recovery code is not valid, or has already been used." }); return;
+  }
+  setSession(res, { ...s, factorAt: Date.now(), reauthAt: Date.now() });
+  recordRequestAudit(req, { category: "request", action: "auth.recovery.verify", write: true, result: "success" });
+  res.json({ ok: true, remaining: await recoveryCodesRemaining(s.sub) });
+});
+
+// POST /auth/recovery/regenerate — replace the passkey recovery set with a fresh one, shown once. Needs a
+// fresh factor proof (so a password holder cannot mint themselves a way in).
+router.post("/auth/recovery/regenerate", async (req, res) => {
+  const s = readSession(req);
+  if (!s) { res.status(401).json({ error: "Not signed in." }); return; }
+  const hasFactor = await accountHasFactor(s.sub);
+  if (!hasFactor) { res.status(409).json({ error: "Add a passkey or an authenticator app first; recovery codes come with it." }); return; }
+  const denial = factorAdditionDenial(s, hasFactor, Date.now());
+  if (denial) {
+    recordRequestAudit(req, { category: "request", action: "auth.recovery.regenerate", write: true, result: "error", status: 403 });
+    res.status(403).json(denial); return;
+  }
+  const recoveryCodes = await issueRecoveryCodes(s.sub);
+  recordRequestAudit(req, { category: "request", action: "auth.recovery.regenerate", write: true, result: "success" });
+  res.json({ ok: true, recoveryCodes });
 });
 
 // POST /auth/totp/disable — turn 2FA off. Requires proving a current code (or recovery code) so a hijacked

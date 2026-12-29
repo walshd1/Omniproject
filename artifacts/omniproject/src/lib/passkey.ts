@@ -58,10 +58,11 @@ async function serverError(res: Response, fallback: string): Promise<Error> {
  *   1. ask the gateway for creation options (it issues the one-time challenge and names the relying party);
  *   2. run `navigator.credentials.create` with them (platform or roaming authenticator, user-verifying);
  *   3. return the authenticator's attestation, which the gateway verifies before storing the key it extracts.
- * The browser never tells the server what the public key is. Throws {@link ReauthRequiredError} when the
+ * The browser never tells the server what the public key is. Resolves with `recoveryCodes` when this was the
+ * account's first factor (show them once — they cannot be fetched again). Throws {@link ReauthRequiredError} when the
  * session must first prove its identity again, and a plain Error on cancellation or an unsupported browser.
  */
-export async function enrolPasskey(): Promise<void> {
+export async function enrolPasskey(): Promise<{ recoveryCodes?: string[] }> {
   if (!passkeySupported()) throw new Error("This browser doesn't support passkeys.");
   const optRes = await fetch("/api/approvals/passkey/options", {
     method: "POST",
@@ -105,6 +106,11 @@ export async function enrolPasskey(): Promise<void> {
   const late = await reauthDemand(res);
   if (late) throw late;
   if (!res.ok) throw await serverError(res, "Could not register the passkey with the server.");
+  // The account's FIRST factor comes back with single-use recovery codes — this response is the only time
+  // they are ever available, so the caller must show them.
+  const body = (await res.json().catch(() => ({}))) as { recoveryCodes?: unknown };
+  const codes = Array.isArray(body.recoveryCodes) ? body.recoveryCodes.filter((c): c is string => typeof c === "string") : [];
+  return codes.length ? { recoveryCodes: codes } : {};
 }
 
 /**

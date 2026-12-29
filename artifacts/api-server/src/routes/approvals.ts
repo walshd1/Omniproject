@@ -1,9 +1,11 @@
 import { Router, type IRouter, type Request, type Response } from "express";
-import { getSession } from "./auth";
+import { getSession, getRealSession, setSession } from "./auth";
+import type { Session } from "../lib/oidc";
 import { hasRole, requireRole, ROLES } from "../lib/rbac";
 import { credentialsFor, revokeCredentials, revokeAllCredentials, AssertionError } from "../lib/passkey";
 import { beginRegistration, finishRegistration, attestationRequired } from "../lib/webauthn-registration";
-import { enrolmentReauthDenial, requireStepUp } from "../lib/step-up";
+import { enrolmentReauthDenial, factorAdditionDenial, requireStepUp } from "../lib/step-up";
+import { accountHasFactor, clearRecoveryCodes, issueRecoveryCodes, recoveryCodesRemaining } from "../lib/recovery-codes";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   inboxFor, challengeForStage, submitDecision, redirectProposal, bypassProposal,
@@ -82,7 +84,7 @@ function fail(res: Response, err: unknown, req: Request, action: string): void {
 //      verifies the ceremony and stores the public key IT extracted (never one the client asserts).
 
 /** The human, freshly-re-authenticated session allowed to enrol — or null once a response has been sent. */
-function enrolmentSession(req: Request, res: Response, action: string): { sub: string; name?: string | undefined; email?: string | undefined } | null {
+async function enrolmentSession(req: Request, res: Response, action: string): Promise<Session | null> {
   const s = getSession(req);
   if (!s?.sub) { res.status(401).json({ error: "authentication required" }); return null; }
   if (isAutonomousSub(s.sub)) { res.status(403).json({ error: "autonomous principals cannot enrol a human passkey" }); return null; }
@@ -90,6 +92,14 @@ function enrolmentSession(req: Request, res: Response, action: string): { sub: s
   if (denial) {
     recordRequestAudit(req, { category: "request", action, write: true, result: "error", status: 403 });
     res.status(403).json(denial);
+    return null;
+  }
+  // …and once the account HAS a factor, a fresh password is no longer enough: prove an existing factor (or
+  // present a recovery code) first (security audit AUTHN-2).
+  const factorDenial = factorAdditionDenial(s, await accountHasFactor(s.sub), Date.now());
+  if (factorDenial) {
+    recordRequestAudit(req, { category: "request", action, write: true, result: "error", status: 403 });
+    res.status(403).json(factorDenial);
     return null;
   }
   return s;
@@ -108,7 +118,7 @@ function parseRegistration(body: unknown): RegistrationResponseJSON | null {
 
 // POST /approvals/passkey/options — begin enrolment: issue the challenge + `navigator.credentials.create` options.
 router.post("/approvals/passkey/options", async (req: Request, res: Response) => {
-  const s = enrolmentSession(req, res, "approval.passkey.register");
+  const s = await enrolmentSession(req, res, "approval.passkey.register");
   if (!s) return;
   try {
     const options = await beginRegistration(s.sub, s.email || s.name || s.sub);
@@ -118,7 +128,7 @@ router.post("/approvals/passkey/options", async (req: Request, res: Response) =>
 
 // POST /approvals/passkey — finish enrolment: verify the registration ceremony and store the attested key.
 router.post("/approvals/passkey", async (req: Request, res: Response) => {
-  const s = enrolmentSession(req, res, "approval.passkey.register");
+  const s = await enrolmentSession(req, res, "approval.passkey.register");
   if (!s) return;
   const registration = parseRegistration(req.body);
   if (!registration) {
@@ -128,7 +138,14 @@ router.post("/approvals/passkey", async (req: Request, res: Response) => {
   try {
     const cred = await finishRegistration(s.sub, registration);
     recordAudit({ ts: cred.createdAt, category: "request", action: "approval.passkey.register", actor: actorForAudit(req), write: true, result: "success", meta: { attestationFmt: cred.attestationFmt, attested: cred.attested === true } });
-    res.status(201).json({ credentialId: cred.credentialId, createdAt: cred.createdAt, attested: cred.attested === true });
+    // The first factor comes with the way back in: single-use recovery codes, returned ONCE here and never
+    // retrievable again. A later passkey leaves the existing set alone.
+    const recoveryCodes = (await recoveryCodesRemaining(s.sub)) === 0 ? await issueRecoveryCodes(s.sub) : undefined;
+    // Registering proved possession of this key, so the session may go on to add another factor.
+    // (Re-issued from the REAL session, never an impersonated view of it.)
+    const real = getRealSession(req);
+    if (real && real.sub === s.sub) setSession(res, { ...real, factorAt: Date.now() });
+    res.status(201).json({ credentialId: cred.credentialId, createdAt: cred.createdAt, attested: cred.attested === true, ...(recoveryCodes ? { recoveryCodes } : {}) });
   } catch (err) { fail(res, err, req, "approval.passkey.register"); }
 });
 
@@ -153,7 +170,7 @@ export const passkeyRevokeCommand: CommandDescriptor<{ sub: string }> = {
     if (!sub) { res.status(400).json({ error: "sub is required" }); return null; }
     return { sub };
   },
-  run: async (_req, _res, { sub }) => { await revokeCredentials(sub); return { ok: true, sub }; },
+  run: async (_req, _res, { sub }) => { await revokeCredentials(sub); await clearRecoveryCodes(sub); return { ok: true, sub }; },
   audit: "approval.passkey.revoke",
   auditMeta: (_req, { sub }) => ({ target: sub }),
 };

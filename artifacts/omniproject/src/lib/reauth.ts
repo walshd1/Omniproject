@@ -7,9 +7,13 @@
  *  - `password`: an in-app (local) account — re-enter the password via `reauthWithPassword`.
  *  - `step_up`:  any other sign-in — go back through the provider (see lib/step-up `stepUp`).
  *
+ *  - `factor`:   the account ALREADY has a sign-in factor, so a password is not enough to add another —
+ *                 prove a passkey or authenticator code, or spend a recovery code (`403 { code:
+ *                 "factor_required" }`). Otherwise anyone who learned the password could add their own.
+ *
  * Signing in counts as fresh for a few minutes, so first-time enrolment right after login never prompts.
  */
-export type ReauthMethod = "password" | "step_up";
+export type ReauthMethod = "password" | "step_up" | "factor";
 
 export class ReauthRequiredError extends Error {
   readonly method: ReauthMethod;
@@ -22,6 +26,7 @@ export class ReauthRequiredError extends Error {
 
 /** The typed error for a parsed gateway error body, or null when the body isn't the enrolment gate's. */
 export function reauthErrorFrom(body: { code?: string; method?: string } | null | undefined): ReauthRequiredError | null {
+  if (body?.code === "factor_required") return new ReauthRequiredError("factor");
   if (body?.code !== "reauth_required") return null;
   return new ReauthRequiredError(body.method === "password" ? "password" : "step_up");
 }
@@ -44,4 +49,21 @@ export async function reauthWithPassword(password: string): Promise<void> {
   if (res.ok) return;
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   throw new Error(body.error ?? "Could not confirm your password.");
+}
+
+/** POST a factor proof and resolve on success; throws with the server's message otherwise. */
+async function proveFactor(path: string, body: Record<string, string>, fallback: string): Promise<void> {
+  const res = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (res.ok) return;
+  const err = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(err.error ?? fallback);
+}
+
+/** Prove an existing factor with a typed code: six digits is an authenticator code, anything else a
+ *  single-use recovery code (the way back in when the only factor is lost). */
+export function proveFactorWithCode(code: string): Promise<void> {
+  const c = code.trim();
+  return /^\d{6}$/.test(c)
+    ? proveFactor("/api/auth/totp/step-up", { code: c }, "That code was not accepted.")
+    : proveFactor("/api/auth/recovery/verify", { recoveryCode: c }, "That recovery code was not accepted.");
 }

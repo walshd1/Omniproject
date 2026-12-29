@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { ReauthRequiredError, reauthErrorFrom, reauthDemand, reauthWithPassword } from "./reauth";
+import { ReauthRequiredError, reauthErrorFrom, reauthDemand, reauthWithPassword, proveFactorWithCode } from "./reauth";
 import { responseError } from "./api";
 
 /**
@@ -71,5 +71,30 @@ describe("responseError (shared request helper)", () => {
   it("still maps step-up and plain errors as before", () => {
     expect(responseError(json({}, 403), { code: "step_up_required" }).message).toBe("step_up_required");
     expect(responseError(json({}, 500), { error: "boom" }).message).toBe("boom");
+  });
+});
+
+describe("factor_required (the account already has a factor)", () => {
+  it("maps the gate's body to the typed error with the `factor` method", () => {
+    const e = reauthErrorFrom({ code: "factor_required" });
+    expect(e).toBeInstanceOf(ReauthRequiredError);
+    expect(e?.method).toBe("factor");
+  });
+
+  it("sends six digits as an authenticator code and anything else as a recovery code", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(json({ ok: true }, 200)));
+    vi.stubGlobal("fetch", fetchMock);
+    await proveFactorWithCode(" 123456 ");
+    await proveFactorWithCode("aaaa-bbbb-cccc-dddd");
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0]![0]).toBe("/api/auth/totp/step-up");
+    expect(JSON.parse(String(calls[0]![1].body))).toEqual({ code: "123456" });
+    expect(calls[1]![0]).toBe("/api/auth/recovery/verify");
+    expect(JSON.parse(String(calls[1]![1].body))).toEqual({ recoveryCode: "aaaa-bbbb-cccc-dddd" });
+  });
+
+  it("throws the server's message when the code is refused", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ error: "That recovery code is not valid, or has already been used." }, 401))));
+    await expect(proveFactorWithCode("aaaa-bbbb-cccc-dddd")).rejects.toThrow("not valid");
   });
 });
