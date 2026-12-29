@@ -1,4 +1,4 @@
-import rateLimit, { type Store } from "express-rate-limit";
+import rateLimit, { ipKeyGenerator, type Store } from "express-rate-limit";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import { getSession } from "../routes/auth";
 import { logger } from "./logger";
@@ -24,13 +24,23 @@ import { envInt, isTruthy } from "./env-config";
  * (falls back to per-replica, logged once, if Redis/deps are absent).
  */
 
-function keyFor(req: Request): string {
-  return getSession(req)?.sub ?? req.ip ?? "anon";
+/**
+ * The client address as a rate-limit key. An IPv4 address is itself; an IPv6 address is reduced to its /64.
+ * A single IPv6 customer routinely holds a /64 (2^64 addresses), so keying on the full address gave an
+ * attacker an unlimited supply of fresh buckets — the login throttle did nothing against one (security
+ * audit AUTHN-4).
+ */
+function clientKey(req: Request): string {
+  return req.ip ? ipKeyGenerator(req.ip, 64) : "anon";
 }
 
-/** Login is pre-session, so the strict login limiter keys strictly by client IP. */
+function keyFor(req: Request): string {
+  return getSession(req)?.sub ?? clientKey(req);
+}
+
+/** Login is pre-session, so the strict login limiter keys strictly by client address. */
 function ipKey(req: Request): string {
-  return req.ip ?? "anon";
+  return clientKey(req);
 }
 
 const tooMany = {

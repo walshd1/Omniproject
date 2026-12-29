@@ -122,6 +122,14 @@ router.post("/mcp", async (req, res) => {
     return;
   }
 
+  // A portal GUEST is scoped to a curated, per-project view enforced by the portal routes. MCP's tools read
+  // through the broker seam with none of that curation, so a guest session reaching this endpoint read
+  // uncurated project data (security audit F2). MCP is for members: viewer and above, or an API token.
+  if (getSession(req) && !hasRole(req, "viewer")) {
+    res.status(403).json({ jsonrpc: "2.0", id: body.id ?? null, error: { code: -32003, message: "MCP is not available to guest accounts." } });
+    return;
+  }
+
   // Governance gate: the MCP capability must be turned on (off by default). Denials
   // are logged. Returned as a JSON-RPC error so MCP clients see a clean refusal.
   try {

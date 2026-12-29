@@ -1303,7 +1303,7 @@ function validateDigestDelivery(value: unknown): void {
     throw new SettingsValidationError(`digestDelivery.emailRecipients must have at most ${MAX_DIGEST_RECIPIENTS} entries`);
   }
   for (const r of emailRecipients as string[]) {
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r.trim())) {
+    if (!isPlausibleEmail(r.trim())) {
       throw new SettingsValidationError(`digestDelivery.emailRecipients contains an invalid email address: ${r}`);
     }
   }
@@ -1352,6 +1352,17 @@ export function registerCapabilityStatesSanitizer(fn: CapabilityStatesSanitizer)
 /** Validate a settings patch and return a NORMALIZED copy (reportingCurrency upper-cased,
  *  fxRateAsOfDate/reportingCurrency empty-string coerced to null, …) — pure, never mutates the
  *  caller's `patch` object. Throws SettingsValidationError on bad input. */
+/** `local@domain.tld` shape, checked WITHOUT a backtracking regex: the previous pattern was quadratic on a
+ *  crafted recipient (`a@` + many dots + `@`), and this runs on a settings PATCH body. */
+function isPlausibleEmail(s: string): boolean {
+  if (!s || s.length > 254 || /\s/.test(s)) return false;
+  const at = s.indexOf("@");
+  if (at <= 0 || at !== s.lastIndexOf("@")) return false;
+  const domain = s.slice(at + 1);
+  const dot = domain.lastIndexOf(".");
+  return dot > 0 && dot < domain.length - 1;
+}
+
 export function validatePatch(rawPatch: Record<string, unknown>): Record<string, unknown> {
   // Strip prototype-pollution-dangerous OWN keys (__proto__/constructor/prototype) at every depth BEFORE
   // any field is read or persisted. Over HTTP the express.json reviver already does this, but a config-

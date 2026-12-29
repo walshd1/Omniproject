@@ -62,3 +62,10 @@ test("isRecurring reflects parseability", () => {
   assert.equal(isRecurring("whenever"), false);
   assert.equal(isRecurring(null), false);
 });
+
+test("an over-long rule is not parsed at all (no slow regex on adversarial input)", () => {
+  const started = process.hrtime.bigint();
+  assert.equal(nextOccurrence("every" + " ".repeat(200_000) + "!", "2026-01-01"), null);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 250, "returns promptly");
+  assert.notEqual(nextOccurrence("every 2 weeks", "2026-01-01"), null, "a real rule still parses");
+});

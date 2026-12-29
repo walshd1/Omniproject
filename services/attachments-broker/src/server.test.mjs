@@ -110,3 +110,13 @@ test("server plane: HEAD returns size + DELETE removes, both bearer-gated", asyn
     assert.equal((await fetch(`${base}/blob/d1`, { method: "HEAD", headers: bearer })).status, 404);
   });
 });
+
+test("a malformed percent-escape in the key is a 400, on both planes, and does not take the process down (BRK-5)", async () => {
+  await withServer(async ({ base, bearer }) => {
+    // Without the fix decodeURIComponent threw inside the async handler; with `void handler(...)` that is an
+    // unhandled rejection, which ends the process. These must simply be refused, and the server keep serving.
+    assert.equal((await fetch(`${base}/portal/%zz`)).status, 400);
+    assert.equal((await fetch(`${base}/blob/%E0%A4%A`, { method: "HEAD", headers: bearer })).status, 400);
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  });
+});

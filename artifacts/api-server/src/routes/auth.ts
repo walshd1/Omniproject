@@ -260,6 +260,9 @@ function readSession(req: Request): Session | null {
   }
 }
 
+/** Seal + sign `session` into the session cookie, stamping the per-session fields (`iat`, `salt`, `smono`,
+ *  `kver`) when absent and advancing the rotation sequence. Pass a session WITHOUT those fields to mint a new
+ *  one (routes/users does, after revoking a user's older sessions). */
 export function setSession(res: Response, session: Session): void {
   const now = Date.now();
   // Stamp issue + activity times (preserve the original issue time so the absolute
