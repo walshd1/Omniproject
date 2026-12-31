@@ -47,7 +47,7 @@
     "@radix-ui/react-toggle": "^1.2.5",
     "@radix-ui/react-toggle-group": "^1.2.6",
     "@radix-ui/react-tooltip": "^1.5.1",
-    "@stryker-mutator/core": "9.6.1",
+    "@stryker-mutator/core": "10.3.0",
     "@stryker-mutator/vitest-runner": "9.6.1",
     "@tailwindcss/typography": "^0.5.15",
     "@tailwindcss/vite": "catalog:",
