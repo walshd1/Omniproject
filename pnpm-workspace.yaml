@@ -222,16 +222,14 @@ overrides:
   "brace-expansion@>=5.0.0 <5.0.9": ">=5.0.9 <6.0.0"
   # Nov 2026 moderate/low batch — all transitive, dev/build tooling except qs (runtime). Each clears the
   # GitHub advisory for the flagged package; kept in-major where a patched in-major line exists.
-  # glob AbortSignal cancellation bypass → post-timeout fs traversal (GHSA-3g3m-2fjr-6pw4), via
-  # c8>test-exclude. No 13.x fix exists (the whole 13.x line is inside the affected <=14.0.1 range), so
-  # it moves to 14.x.
-  "glob@>=9.0.0 <14.0.2": ">=14.0.2 <15.0.0"
-  # minimatch — two advisories, both via @stryker-mutator + c8, both dev/test tooling:
-  #   - globparts amplification DoS (GHSA-g3hv-75wg-m249), fixed on the 11.x line at 11.0.1.
-  #   - proto-key bypasses cache-key weighting in the shared matcher cache (GHSA/alert #149, LOW),
-  #     fixed at 11.0.10. Raising the floor to 11.0.10 supersedes Dependabot PR #1100 (a lockfile-only
-  #     11.0.9 -> 11.0.10 bump) by pinning the fix in the override instead of only in the lockfile.
-  "minimatch@>=7.0.0 <11.0.10": ">=11.0.10 <12.0.0"
+  # glob: ignore-pattern escaping and literal-prefix childrenIgnored bypass (GHSA-ph72-6qx5-m2gq,
+  # GHSA-w4g8-mp59-hhc3). No patched 14.x release; move to the fixed 15.x line.
+  "glob@>=9.0.0 <15.0.14": ">=15.0.14 <16.0.0"
+  # minimatch: compile-time CPU DoS and cache memory exhaustion (GHSA-p9q2-3w37-w9wr,
+  # GHSA-69rp-mmxg-f33g, GHSA-x3pc-7mcg-p4r2). Keep the existing 11.x compatibility line.
+  "minimatch@>=7.0.0 <11.0.25": ">=11.0.25 <12.0.0"
+  # The matcher implementation has its own affected dependency range (GHSA-69rp-mmxg-f33g).
+  "@isaacs/nonrecursive-glob-match@>=1.0.1 <1.1.11": ">=1.1.11 <2.0.0"
   # postcss-selector-parser quadratic flat-selector parsing → CPU exhaustion (GHSA-rj75-hqrm-r3gf), via
   # @tailwindcss/typography. Stay on the 6.x line (6.1.6), not the 7.x major.
   "postcss-selector-parser@<6.1.5": ">=6.1.6 <7.0.0"
