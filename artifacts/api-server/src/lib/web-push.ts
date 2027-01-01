@@ -1,4 +1,4 @@
-import webpush from "web-push";
+import { sendNotification } from "web-push";
 
 /**
  * BROWSER WEB PUSH delivery (roadmap 2.5 slice 3) — an additional notification channel that reaches a user's
@@ -78,7 +78,7 @@ export async function sendPush(subscription: StoredSubscription, payload: PushPa
   if (!vapid) return { ok: false, gone: false };
   if (!isAllowedPushEndpoint(subscription.endpoint)) return { ok: false, gone: false };
   try {
-    await webpush.sendNotification(subscription, JSON.stringify(payload), {
+    await sendNotification(subscription, JSON.stringify(payload), {
       vapidDetails: vapid,
       TTL: 60 * 60, // hold up to an hour if the device is offline
     });
