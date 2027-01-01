@@ -172,7 +172,8 @@ overrides:
   # (GHSA-52cp-r559-cp3m merge-key chains; GHSA-2883-xcg3-v3hh maxTotalMergeKeys CPU;
   # GHSA-5p4m-2wfm-xmqj !!omap quadratic CPU). Force the vulnerable range up to the patched
   # line; js-yaml is a dev/codegen-time YAML parser here, so a patch bump is low-risk.
-  "js-yaml@>=4.0.0 <4.3.2": ">=4.3.2 <5.0.0"
+  # GHSA-2xrw-5p2q-h55j: HIGH uncontrolled resource consumption; fixed in 4.3.3.
+  "js-yaml@>=4.0.0 <4.3.3": ">=4.3.3 <5.0.0"
   # fast-uri 3.0.0–3.1.5 (via ajv, pulled by stryker mutation-testing + orval codegen devDeps) carries
   # HIGH advisories (GHSA-v2hh-gcrm-f6hx / GHSA-7p8r-x3mc-p8w7 backslash-authority host confusion;
   # GHSA-jqff-g426-hqxp percent-encoded scheme; GHSA-fph4-wmhf-6fwf repeated percent-decoding SSRF;
