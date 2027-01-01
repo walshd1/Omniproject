@@ -222,8 +222,8 @@ importers:
         specifier: ^11.0.0
         version: 11.0.0
       re2js:
-        specifier: ^2.8.7
-        version: 2.9.1
+        specifier: ^2.13.1
+        version: 2.13.1
       undici:
         specifier: 8.14.1
         version: 8.14.1
@@ -451,8 +451,8 @@ importers:
         specifier: ^1.5.4
         version: 1.5.4
       re2js:
-        specifier: '>=2.8.7 <3.0.0'
-        version: 2.9.1
+        specifier: ^2.13.1
+        version: 2.13.1
     devDependencies:
       '@babel/core':
         specifier: ^8.1.9
@@ -4286,8 +4286,8 @@ packages:
     resolution: {integrity: sha512-K5zQjDllxWkf7Z5xJdV0/B0WTNqx6vxG70zJE4N0kBs4LovmEYWJzQGxC9bS9RAKu3bgM40lrd5zoLJ12MQ5BA==}
     engines: {node: '>= 0.10'}
 
-  re2js@2.9.1:
-    resolution: {integrity: sha512-JIT3bEEUZTOR2YS1walNEIfH4cF/cQeZcBUFq7ldqO6lR6g0X5CBq/S8rsa9omzZcsNf8qc36jCkWpKKtncrZg==}
+  re2js@2.13.1:
+    resolution: {integrity: sha512-fNHfWn57KsnPeIoILk3krO9vp+ss+F4m75yrX6YjvnFfaDGFmwge3Sup78oFDNZxAL/w7BDdKuEQavwm/A3VwQ==}
     engines: {node: '>=20.0.0'}
 
   react-day-picker@10.0.3:
@@ -8541,7 +8541,7 @@ snapshots:
       iconv-lite: 0.7.3
       unpipe: 1.0.0
 
-  re2js@2.9.1: {}
+  re2js@2.13.1: {}
 
   react-day-picker@10.0.3(@types/react@19.3.4)(react@19.3.1):
     dependencies:
