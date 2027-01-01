@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { screen, fireEvent } from "@testing-library/react";
+import { screen, fireEvent, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import {
@@ -195,11 +195,11 @@ describe("PortfolioTrends", () => {
 
       // A full interval elapses (the ticker itself runs every min(interval, 30s), so this
       // advance spans several ticks before one lands on/after the 5-minute mark).
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(screen.getAllByRole("listitem").length).toBe(afterStart + 1);
 
       // Past the schedule's end: the ticker stops itself and the UI reverts to "Start".
-      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
       expect(screen.getByTestId("auto-toggle")).toHaveTextContent("Start");
     } finally {
       vi.useRealTimers();
