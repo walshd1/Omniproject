@@ -4,6 +4,10 @@
 org, and promoted to production — without ever mutating a running deployment in place, and without
 the code that ships differing by a single byte from the code that was tested and approved.
 
+> **Related proposal:** [SOFTWARE-UPDATE.md](SOFTWARE-UPDATE.md) extends this specification with a
+> signed reviewable release delta, trust-anchor recovery and stricter operational safety gates.
+> Its additional controls are proposed, not shipped behaviour.
+
 ## 0. Principles
 
 1. **Data ⟂ code.** Data is persistent and backed up; code is an immutable, content-addressed

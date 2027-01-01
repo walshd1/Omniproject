@@ -1,4 +1,4 @@
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { simulate, mulberry32, type RiskTask } from "./monte-carlo";
 import { criticalPath, type CpmNode, type CpmEdge } from "./critical-path";
 
@@ -41,24 +41,24 @@ const tasks100 = riskTasks(100);
 const graph200 = cpmGraph(200);
 const graph1000 = cpmGraph(1000);
 
-describe("monte-carlo simulate (O(iterations × tasks) — the heaviest analytic)", () => {
+test("monte-carlo simulate (O(iterations × tasks) — the heaviest analytic)", async ({ bench }) => {
   // Seeded RNG so cost is measured on identical work each run.
-  bench("25 tasks × 2000 iters (default)", () => {
+  await bench("25 tasks × 2000 iters (default)", () => {
     simulate(tasks25, { iterations: 2000, rng: mulberry32(1) });
-  });
-  bench("100 tasks × 2000 iters", () => {
+  }).run();
+  await bench("100 tasks × 2000 iters", () => {
     simulate(tasks100, { iterations: 2000, rng: mulberry32(1) });
-  });
-  bench("25 tasks × 10000 iters", () => {
+  }).run();
+  await bench("25 tasks × 10000 iters", () => {
     simulate(tasks25, { iterations: 10000, rng: mulberry32(1) });
-  });
+  }).run();
 });
 
-describe("critical-path (CPM — O(V+E) topological solve)", () => {
-  bench("200 nodes", () => {
+test("critical-path (CPM — O(V+E) topological solve)", async ({ bench }) => {
+  await bench("200 nodes", () => {
     criticalPath(graph200.nodes, graph200.edges);
-  });
-  bench("1000 nodes", () => {
+  }).run();
+  await bench("1000 nodes", () => {
     criticalPath(graph1000.nodes, graph1000.edges);
-  });
+  }).run();
 });
