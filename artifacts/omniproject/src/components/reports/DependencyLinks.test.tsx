@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { screen, within, fireEvent } from "@testing-library/react";
+import { screen, within, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { getListProjectsQueryKey, getGetProjectIssuesQueryKey, type Project, type Issue } from "@workspace/api-client-react";
@@ -113,8 +113,13 @@ describe("DependencyLinks", () => {
     await pick(user, "Source", "Alpha", /a-1/);
     await pick(user, "Target", "Beta", /b-9/);
     await user.click(screen.getByTestId("dep-link"));
-    expect(await screen.findByText("DEPENDENCY LINKED")).toBeInTheDocument();
-    expect(within(screen.getByLabelText("Dependency edges")).getByText(/depends on/)).toBeInTheDocument();
+    // The toast store is shared across mounts, so a previous test's success toast may
+    // still be present. Wait for this link's actual edge before checking its confirmation.
+    const edges = await screen.findByRole("list", { name: "Dependency edges" });
+    expect(within(edges).getByText(/depends on/)).toBeInTheDocument();
+    expect(within(edges).getByText("jira:a-1")).toBeInTheDocument();
+    expect(within(edges).getByText("servicenow:b-9")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("DEPENDENCY LINKED")).toBeInTheDocument());
   });
 
   it("clicking Import opens the hidden file picker", async () => {
