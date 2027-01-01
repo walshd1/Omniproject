@@ -36,7 +36,7 @@
     "pino-http": "^11.0.0",
     "re2js": "^2.13.1",
     "undici": "8.14.1",
-    "web-push": "^3.6.7"
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",
